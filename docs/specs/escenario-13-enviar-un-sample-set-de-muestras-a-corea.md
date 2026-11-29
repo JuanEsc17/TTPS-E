@@ -50,7 +50,7 @@
 | `API del Ministerio de Salud` | Recibe el `CSV` con los `Paciente`s del `Sample set` y devuelve el PDF de `Autorización del Ministerio` para aduana. |
 | `Administrativo` | Programa el día, la hora y el lugar del retiro del `Sample set` con `FedEx`. |
 | `FedEx` (API / Simulador externo) | Recibe la solicitud de retiro programado y, a la hora pactada, impacta en la `retiro_fedex_url` del sistema confirmando el retiro del paquete. |
-| Capa `router` (`Flask Blueprint`) | Expone `POST /api/sample-sets/{sample_set_id}/retiro-fedex` (para el `Administrativo`) y `POST /api/webhooks/fedex/sample-sets/{sample_set_id}/retirado` (callback de `FedEx`). |
+| Capa `router` (`Flask Blueprint`) | Expone `GET /api/sample-sets/{sample_set_id}/csv`, `POST /api/sample-sets/{sample_set_id}/retiro-fedex` (para el `Administrativo`) y `POST /api/webhooks/fedex/sample-sets/{sample_set_id}/retirado` (callback de `FedEx`). |
 | Capa `service` (`LogisticaService`) | Orquesta la generación del `CSV`, el llamado al Ministerio, la programación en `FedEx` y la transición a `En viaje a Corea`. |
 | Capa `repo` (`SampleSetRepo`, `EstudioRepo`, `AvisoRepo`) | Persiste las rutas de archivos, datos de `FedEx` y estados en `PostgreSQL`. |
 | Capa `clients` (`MinisterioSaludClient`, `FedExClient`) | Clientes HTTP (`httpx`) hacia la `API del Ministerio de Salud` y el módulo de `FedEx`. |

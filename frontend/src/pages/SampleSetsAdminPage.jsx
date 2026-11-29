@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { listarSampleSetsRequest, obtenerSampleSetRequest } from "../api/sampleSets";
+import {
+    descargarCsvSampleSetRequest,
+    listarSampleSetsRequest,
+    obtenerSampleSetRequest,
+} from "../api/sampleSets";
 
 const FILTROS_ESTADO = [
     { value: "", label: "Todos" },
@@ -64,6 +68,7 @@ export default function SampleSetsAdminPage({ sesion }) {
     const [seleccionadoId, setSeleccionadoId] = useState(sampleSetSolicitadoId);
     const [detalleRemoto, setDetalleRemoto] = useState(null);
     const [errorDetalle, setErrorDetalle] = useState("");
+    const [descargandoCsvId, setDescargandoCsvId] = useState(null);
 
     useEffect(() => {
         if (!token || !esAdmin) return;
@@ -158,6 +163,19 @@ export default function SampleSetsAdminPage({ sesion }) {
             const next = new URLSearchParams(searchParams);
             next.delete("sampleSetId");
             setSearchParams(next, { replace: true });
+        }
+    }
+
+    async function handleDescargarCsv(sampleSetId) {
+        if (!token || !sampleSetId || descargandoCsvId) return;
+        setDescargandoCsvId(sampleSetId);
+        setErrorDetalle("");
+        try {
+            await descargarCsvSampleSetRequest({ token, sampleSetId });
+        } catch (err) {
+            setErrorDetalle(err?.message || "No se pudo descargar el CSV del sample-set.");
+        } finally {
+            setDescargandoCsvId(null);
         }
     }
 
@@ -415,6 +433,35 @@ export default function SampleSetsAdminPage({ sesion }) {
                                     </dd>
                                 </div>
                             </dl>
+
+                            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs">
+                                <div>
+                                    <p className="font-semibold text-slate-900">
+                                        Archivo CSV de exportación (Escenario 13)
+                                    </p>
+                                    <p className="mt-0.5 text-[11px] text-slate-500">
+                                        {sampleSetDetalle.csv_path
+                                            ? `Generado automáticamente (${sampleSetDetalle.cantidad_muestras} paciente${sampleSetDetalle.cantidad_muestras === 1 ? "" : "s"}).`
+                                            : "Se genera automáticamente cuando el lote se cierra (al llegar a 10 muestras o por Pompe urgente)."}
+                                    </p>
+                                </div>
+                                {sampleSetDetalle.csv_path ? (
+                                    <button
+                                        type="button"
+                                        onClick={() => handleDescargarCsv(sampleSetDetalle.id)}
+                                        disabled={descargandoCsvId === sampleSetDetalle.id}
+                                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B4F8A] px-3.5 py-2 text-[11px] font-semibold text-white transition hover:bg-[#093E6D] disabled:opacity-60"
+                                    >
+                                        {descargandoCsvId === sampleSetDetalle.id
+                                            ? "Descargando..."
+                                            : "Descargar CSV"}
+                                    </button>
+                                ) : (
+                                    <span className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-500">
+                                        Pendiente de cierre
+                                    </span>
+                                )}
+                            </div>
 
                             <div>
                                 <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">

@@ -33,3 +33,51 @@ export async function obtenerSampleSetRequest(token, sampleSetId, { signal } = {
     });
     return data.sample_set || null;
 }
+
+
+export async function descargarCsvSampleSetRequest({ token, sampleSetId }) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    let resp;
+    try {
+        resp = await fetch(`/api/sample-sets/${sampleSetId}/csv`, {
+            headers: { Authorization: `Bearer ${token}` },
+            signal: controller.signal,
+        });
+    } catch (err) {
+        if (err?.name === "AbortError") {
+            throw new Error("La descarga del CSV demoró demasiado. Intentá nuevamente.", {
+                cause: err,
+            });
+        }
+        throw new Error("No se pudo conectar con el servidor para descargar el CSV.", {
+            cause: err,
+        });
+    } finally {
+        clearTimeout(timer);
+    }
+
+    if (!resp.ok) {
+        const data = await resp.json().catch(() => ({}));
+        const err = new Error(data.error || "No se pudo descargar el CSV del sample-set.");
+        err.code = data.code;
+        err.status = resp.status;
+        throw err;
+    }
+
+    const blob = await resp.blob();
+    const fallback = `sample_set_${sampleSetId}.csv`;
+    const disposition = resp.headers.get("Content-Disposition") || "";
+    const match = disposition.match(/filename="?([^";]+)"?/i);
+    const nombreArchivo = match?.[1]?.trim() || fallback;
+
+    const url = URL.createObjectURL(blob);
+    const enlace = document.createElement("a");
+    enlace.href = url;
+    enlace.download = nombreArchivo;
+    document.body.appendChild(enlace);
+    enlace.click();
+    enlace.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return nombreArchivo;
+}

@@ -12,7 +12,7 @@ from src.clients import OptimizacionClient
 from src.clients.exceptions import ClienteError
 from src.core.models import CentroExtraccion, EstadoEstudio, Muestra, OrdenDelDia
 from src.core.repos.logistica_repo import LogisticaRepo
-from src.core.services.excepciones import ErrorConflicto
+from src.core.services.excepciones import ErrorConflicto, ErrorDominio
 from src.core.services.sample_set_service import SampleSetService
 
 LAB_CENTRAL_COORDS = {"lat": -34.921577136619085, "lon": -57.93843617249286}
@@ -344,6 +344,7 @@ class LogisticaService:
         muestras_recibidas: list[Muestra] = []
         muestras_ids: list[int] = []
         estudios_ids: list[int] = []
+        csvs_generados: list[str] = []
         try:
             for parada in pendientes:
                 parada.llegada_lab_central = marca_tiempo
@@ -365,12 +366,19 @@ class LogisticaService:
                 usuario_id=usuario_actual_id,
                 origen="usuario",
                 ahora=marca_tiempo,
+                csvs_generados=csvs_generados,
             )
             LogisticaRepo.guardar_cambios()
         except ErrorConflicto as exc:
+            SampleSetService.limpiar_archivos_silencioso(csvs_generados)
+            LogisticaRepo.deshacer_cambios()
+            return None, exc.mensaje, exc.http_status
+        except ErrorDominio as exc:
+            SampleSetService.limpiar_archivos_silencioso(csvs_generados)
             LogisticaRepo.deshacer_cambios()
             return None, exc.mensaje, exc.http_status
         except SQLAlchemyError as exc:
+            SampleSetService.limpiar_archivos_silencioso(csvs_generados)
             LogisticaRepo.deshacer_cambios()
             return None, f"Error al registrar la llegada al laboratorio central: {exc!s}", 500
 

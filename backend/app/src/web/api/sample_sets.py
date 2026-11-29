@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, Response, jsonify, request
 from src.core.models import Rol
 from src.core.services.sample_set_service import SampleSetService
 from src.web.decorators.auth import requiere_sesion
@@ -27,4 +27,21 @@ def obtener_sample_set(sample_set_id: int) -> tuple[Any, int]:
     """Devuelve el detalle de un SampleSet con sus muestras y estudios."""
     lote = SampleSetService.obtener_sample_set(sample_set_id)
     return jsonify({"ok": True, "sample_set": lote}), 200
+
+
+@sample_sets_bp.get("/<int:sample_set_id>/csv")
+@requiere_sesion(roles=[Rol.ADMINISTRATIVO])
+def descargar_csv_sample_set(sample_set_id: int) -> Any:
+    """Descarga el archivo CSV de pacientes/muestras de un SampleSet cerrado."""
+    csv_bytes, nombre_archivo = SampleSetService.descargar_csv_sample_set(sample_set_id)
+    return Response(
+        csv_bytes,
+        status=200,
+        mimetype="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{nombre_archivo}"',
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
