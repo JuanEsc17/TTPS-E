@@ -15,6 +15,7 @@ const MENSAJES_POR_CODIGO = {
     GRUPO_CON_OTRO_GERENTE: "La API de cupones ya tiene registrado otro gerente médico para este grupo.",
     PERFIL_GERENTE_INCOMPLETO: "Tu usuario no tiene perfil médico asociado. Contactá al administrador.",
     CUPONES_API_NO_DISPONIBLE: "El servicio de cupones no está disponible en este momento.",
+    CUPONES_API_CONFIGURACION: "El servicio de cupones no está bien configurado. Contactá al administrador.",
     CUPONES_API_RECHAZO: "El servicio de cupones rechazó la solicitud.",
     CUPONES_API_RESPUESTA_INVALIDA: "El servicio de cupones devolvió una respuesta inesperada.",
     CODIGO_CUPON_DUPLICADO: "No se pudo registrar el cupón: el código ya existía.",
