@@ -1,7 +1,7 @@
 # Workflow Specification Registry (SDD Index)
 
-**Actualizado**: 2026-11-17
-**Arquitectura de referencia**: [DER.md](../DER.md) (**43 tablas / 10 módulos**) y ADRs [ADR-001](../ADRs/ADR-001-pagos-en-cuotas-mercadopago.md), [ADR-002](../ADRs/ADR-002-multiples-medicos-y-vinculo-estudios-familiares.md), [ADR-003](../ADRs/ADR-003-registro-de-modificaciones-auditoria.md), [ADR-004](../ADRs/ADR-004-remuestreo-calidad-corea-y-seguimiento-vus.md)
+**Actualizado**: 2026-11-30
+**Arquitectura de referencia**: [DER.md](../DER.md) (**43 tablas / 10 módulos**) y ADRs [ADR-001](../ADRs/ADR-001-pagos-en-cuotas-mercadopago.md), [ADR-002](../ADRs/ADR-002-multiples-medicos-y-vinculo-estudios-familiares.md), [ADR-003](../ADRs/ADR-003-registro-de-modificaciones-auditoria.md), [ADR-004](../ADRs/ADR-004-remuestreo-calidad-corea-y-seguimiento-vus.md), [ADR-005](../ADRs/ADR-005-frontera-mercadopago-escenarios-06-38.md)
 **Cobertura**: Escenarios **01 al 43** de `.ai/3-Escenarios.md`
 
 ---
@@ -15,7 +15,7 @@
 | 03 | Emitir un presupuesto | 1.3 | Approved | [escenario-03-emitir-un-presupuesto.md](./escenario-03-emitir-un-presupuesto.md) |
 | 04 | Autorizar un estudio por obra social | 1.1 | Approved | [escenario-04-autorizar-un-estudio-por-obra-social.md](./escenario-04-autorizar-un-estudio-por-obra-social.md) |
 | 05 | Reautorizar un estudio rechazado | 1.1 | Approved | [escenario-05-reautorizar-un-estudio-rechazado.md](./escenario-05-reautorizar-un-estudio-rechazado.md) |
-| 06 | Pagar un estudio particular *(MercadoPago + Cuotas)* | 2.0 | Approved | [escenario-06-pagar-un-estudio-particular.md](./escenario-06-pagar-un-estudio-particular.md) |
+| 06 | Pagar un estudio particular *(alta del plan de cuotas; MP delegado al 38 — ADR-005)* | 2.1 | Approved | [escenario-06-pagar-un-estudio-particular.md](./escenario-06-pagar-un-estudio-particular.md) |
 | 07 | Solicitar un turno de extracción | 1.1 | Approved | [escenario-07-solicitar-un-turno-de-extraccion.md](./escenario-07-solicitar-un-turno-de-extraccion.md) |
 | 08 | Cancelar un turno de extracción | 1.1 | Approved | [escenario-08-cancelar-un-turno-de-extraccion.md](./escenario-08-cancelar-un-turno-de-extraccion.md) |
 | 09 | Registrar la toma de una muestra | 1.1 | Approved | [escenario-09-registrar-la-toma-de-una-muestra.md](./escenario-09-registrar-la-toma-de-una-muestra.md) |
@@ -47,7 +47,7 @@
 | 35 | Grabar la historia clínica *(con multi-médico + auditoría)* | 1.1 | Approved | [escenario-35-grabar-la-historia-clinica.md](./escenario-35-grabar-la-historia-clinica.md) |
 | 36 | Cargar los síntomas del paciente con SNOMED | 1.1 | Approved | [escenario-36-cargar-los-sintomas-del-paciente-con-snomed.md](./escenario-36-cargar-los-sintomas-del-paciente-con-snomed.md) |
 | 37 | Descargar el resultado de un estudio | 1.1 | Approved | [escenario-37-descargar-el-resultado-de-un-estudio.md](./escenario-37-descargar-el-resultado-de-un-estudio.md) |
-| 38 | Pagar una cuota de un estudio con MercadoPago *(Nuevo - Req. 1)* | 1.0 | Approved | [escenario-38-pagar-cuota-con-mercadopago.md](./escenario-38-pagar-cuota-con-mercadopago.md) |
+| 38 | Pagar una cuota de un estudio con MercadoPago *(Nuevo - Req. 1; dueño de la integración MP — ADR-005)* | 1.1 | Approved | [escenario-38-pagar-cuota-con-mercadopago.md](./escenario-38-pagar-cuota-con-mercadopago.md) |
 | 39 | Consultar las cuotas de los pacientes *(Nuevo - Req. 3)* | 1.0 | Approved | [escenario-39-consultar-cuotas-de-pacientes.md](./escenario-39-consultar-cuotas-de-pacientes.md) |
 | 40 | Autorizar médicos para ver la historia clínica *(Nuevo - Req. 2)* | 1.0 | Approved | [escenario-40-autorizar-medicos-a-ver-historia-clinica.md](./escenario-40-autorizar-medicos-a-ver-historia-clinica.md) |
 | 41 | Vincular y consultar estudios de familiares del familiograma *(Nuevo - Req. 4)* | 1.0 | Approved | [escenario-41-vincular-y-consultar-estudios-de-familiares.md](./escenario-41-vincular-y-consultar-estudios-de-familiares.md) |
@@ -70,7 +70,8 @@
 | **8. Análisis Bioinformático y Resultados** (`datos_crudos`, `analisis`, `analisis_genes`, `analisis_variantes`, `resultados`) | Tablas | `15`–`17`, `24`, `37`, `43` | `resultados` incorpora `diagnostico: ConclusionDiagnostica` (`positivo`, `negativo`, `vus`) y `fecha_proximo_estudio` (+1 año si `vus`). |
 | **9. Configuración** (`configuracion`) | Tabla | `03`, `12`, `33` | Parámetros globales del laboratorio. |
 | **10. Auditoría de Modificaciones** (`registro_modificaciones`) | Tabla append-only | `01`–`19`, `30`, `33`, `35`–`43` | Registra creación, modificación (`{campo: {anterior, nuevo}}`) y cambio de estado de `sample_set`, `paciente` y `estudio` (Req. 6 / ADR-003). |
-| **MercadoPagoClient** (`clients/mercadopago_client.py`) | Cliente HTTP externo | `06`, `30`, `38` | `POST /checkout/preferences`, `GET /v1/payments/{id}`, validación HMAC `x-signature` (ver `.ai/APIs/API_MercadoPago.md`). |
+| **MercadoPagoClient** (`clients/mercadopago_client.py`) | Cliente HTTP externo | `38` (dueño); usado indirectamente por `06` y `30` | `crear_preferencia` (`POST /checkout/preferences`), `obtener_pago` (`GET /v1/payments/{id}`), `validar_firma` (HMAC `x-signature`). Contrato en spec 38 y [ADR-005](../ADRs/ADR-005-frontera-mercadopago-escenarios-06-38.md). |
+| **Webhook MercadoPago** (`webhooks_router`, `POST /api/v1/webhooks/mercadopago`) | Entrada asíncrona | `38` (dueño), `06` (vía `confirmar_primera_cuota`) | Único para todas las cuotas. Puntos de contacto 06 ↔ 38: `generar_checkout_cuota` (38) y `confirmar_primera_cuota` (06). La migración de `pagos`/`cuotas` es del `06`. |
 | **AuditoriaService** (`core/services/auditoria_service.py`) | Servicio transversal | `01`–`19`, `30`, `33`, `35`–`43` | Escritura atómica en la misma transacción DB + API paginada de lectura por entidad y rol (Escenario 42). |
 | **Otros Clientes Externos** (`FamiliogramaClient`, `ChatbotClient`, `ObraSocialClient`, `CuponesClient`, `SnomedClient`, `TranscriptorClient`, `OptimizacionRecorridosClient`, `MinisterioSaludClient`, `FedExClient`, `BioinformaticaClient`, `TelegramBot`, `MailClient`, `PdfGenerator`) | Clientes / Adapters | `03`–`05`, `09`, `11`, `13`, `14`, `16`, `18`, `24`, `25`, `30`, `35`, `36` | Contratos documentados en `.ai/APIs/API_*.md`. |
 
