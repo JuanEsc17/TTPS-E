@@ -38,7 +38,7 @@
 | 26 | Verificar el ingreso desde una máquina nueva | 1.0 | Approved | [escenario-26-verificar-el-ingreso-desde-una-maquina-nueva.md](./escenario-26-verificar-el-ingreso-desde-una-maquina-nueva.md) |
 | 27 | Iniciar sesión | 1.0 | Approved | [escenario-27-iniciar-sesion.md](./escenario-27-iniciar-sesion.md) |
 | 28 | Cerrar sesión | 1.0 | Approved | [escenario-28-cerrar-sesion.md](./escenario-28-cerrar-sesion.md) |
-| 29 | Crear un cupón | 1.1 | Approved | [escenario-29-crear-un-cupon.md](./escenario-29-crear-un-cupon.md) |
+| 29 | Crear un cupón | 1.2 | Approved | [escenario-29-crear-un-cupon.md](./escenario-29-crear-un-cupon.md) |
 | 30 | Asignar y aplicar un cupón | 1.1 | Approved | [escenario-30-asignar-y-aplicar-un-cupon.md](./escenario-30-asignar-y-aplicar-un-cupon.md) |
 | 31 | Registrar un gerente médico | 1.0 | Approved | [escenario-31-registrar-un-gerente-medico.md](./escenario-31-registrar-un-gerente-medico.md) |
 | 32 | Seguir una muestra en el mapa | 1.0 | Approved | [escenario-32-seguir-una-muestra-en-el-mapa.md](./escenario-32-seguir-una-muestra-en-el-mapa.md) |

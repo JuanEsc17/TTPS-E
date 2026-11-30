@@ -1,6 +1,6 @@
 # WORKFLOW: Escenario 29 – Crear un cupón
-**Versión**: 1.1
-**Fecha**: 2026-11-24
+**Versión**: 1.2
+**Fecha**: 2026-11-30
 **Autor**: Workflow Architect
 **Estado**: Approved
 **Implementa**: `.ai/3-Escenarios.md#Escenario-29`
@@ -40,8 +40,8 @@
 | **Router HTTP** (`app/src/web/api/cupones.py`) | Verifica sesión activa y rol `Rol.GERENTE_MEDICO`, extrae el JSON y devuelve la respuesta HTTP estandarizada. |
 | **Servicio de Cupones** (`app/src/core/services/cupon_service.py`) | Valida `descuento_porcentaje` y `cantidad`, resuelve el perfil `Medico` del gerente, llama al cliente externo y coordina la transacción. |
 | **Cliente API de Cupones** (`app/src/clients/cupones_client.py`) | Llama vía `httpx` a `POST /generar_cupones_gerencia` con header `X-API-Key`. |
-| **Repositorio de Cupones** (`app/src/core/repos/cupon_repo.py`) | Consultas e inserciones SQLAlchemy sobre `medicos` y `cupones`. 
-|**API de cupones** para solicitar la generación del código numérico y QR, y para revocar el cupón en caso de rollback local. |
+| **Repositorio de Cupones** (`app/src/core/repos/cupon_repo.py`) | Consultas e inserciones SQLAlchemy sobre `medicos` y `cupones`. |
+| **API de cupones** (Objeto LEL externo) | Genera el lote de códigos numéricos de **cupón** (sin QR, ver RC-4). No ofrece anulación: ante rollback local solo queda la alerta `ORPHAN_VOUCHER_ALERT`. |
 | **PostgreSQL** (`db`) | Persiste la fila en `cupones` garantizando las restricciones `UNIQUE(codigo)` y `CHECK(descuento_porcentaje BETWEEN 0 AND 100)`. |
 
 ---
@@ -50,7 +50,7 @@
 
 - **Sesión y Rol:** El usuario autenticado debe poseer una sesión activa válida, tener `Usuario.rol == Rol.GERENTE_MEDICO` y `Usuario.debe_cambiar_password == False`.
 - **Datos existentes en `app/src/core/models/`:**
-  - Debe existir una fila en `usuarios` correspondiente al **gerente médico** y su fila vinculada en `medicos` (`medicos.usuario_id == usuarios.id`), cuyo `medicos.id` se utilizará como `cupones.gerente_id`.borro re
+  - Debe existir una fila en `usuarios` correspondiente al **gerente médico** y su fila vinculada en `medicos` (`medicos.usuario_id == usuarios.id`), cuyo `medicos.id` se utilizará como `cupones.gerente_id`.
 - **Estado previo del `Estudio`:** No aplica (`N/A`); el **cupón** se crea antes de ser aplicado al pago del **presupuesto** de un **estudio**.
 - **Servicios externos:** La **API de cupones** debe estar accesible mediante `CUPONES_API_URL` y la clave del grupo `CUPONES_API_KEY`.
 ---
@@ -80,35 +80,35 @@
   - `FAILURE(invalid_state)`: El gerente no tiene fila en `medicos` -> `409` (`PERFIL_GERENTE_INCOMPLETO`) y log `ERROR`.
 
 **Observable states during this step**:
-  - Customer/Actor (**Gerente médico**) sees: Indicador de carga ("Generando cupón...") en el botón de creación.
-  - Operator sees: Petición entrante en el log de acceso HTTP `POST /api/cupones`.
+  - Customer/Actor (**Gerente médico**) sees: Botón de creación deshabilitado con el texto "Generando cupones..." (evita el doble envío). Si la validación local del formulario falla, el campo se marca en rojo y no se llama a la API.
+  - Operator sees: Petición entrante en el log de acceso HTTP `POST /api/v1/cupones`.
   - Database: Lectura (`SELECT`) sobre `usuarios` y `medicos`; ninguna fila insertada ni modificada en `cupones`.
-  - Logs: `[cupon_service] step=1_validacion usuario_id=<id> descuento=<pct> medico_id=<mid>`
+  - Logs: `[cupon_service] step=1_validacion usuario_id=<id> descuento=<pct> cantidad=<n>`
 
 ---
 
-### STEP 2: Solicitud de emisión de cupón y QR a la API de cupones
+### STEP 2: Solicitud de emisión del lote de cupones a la API de cupones
 **Actor**: Servicio de Cupones (`cupon_service.py`) -> Cliente API de Cupones (`cupones_client.py`) -> **API de cupones**
-**Action**: Envía una solicitud `POST /external/vouchers` a la **API de cupones** indicando el porcentaje de descuento y metadatos de auditoría (`gerente_id`) para que el módulo externo genere un código único (`codigo`), el documento/imagen QR (`qr_url`) y la fecha de expiración (`vigente_hasta`).
-**Timeout**: `5s` por intento (hasta 3 intentos en fallos transitorios con backoff exponencial de `0.5s`, `1.0s`).
+**Action**: Invoca `cupones_client.generar_cupones_gerencia(gerente_id=<matricula del gerente>, cantidad, porcentaje_descuento)`, que envía `POST /generar_cupones_gerencia` con header `X-API-Key`. La **API de cupones** devuelve un `codigo_cupon` numérico por cada **cupón** (sin QR ni fecha de vencimiento, ver RC-4). Se usa la `matricula` como `p_gerente_id` porque es estable entre entornos y la API admite un solo gerente por grupo. **Sin reintentos**: ante un timeout la API pudo haber creado los cupones igual, y reintentar duplicaría cupones que no se pueden anular.
+**Timeout**: el del cliente HTTP (`cupones_client`), un solo intento.
 **Input**:
 ```json
-{
-  "descuento_porcentaje": "25.00",
-  "emitido_por_gerente_id": 4
-}
+{ "p_gerente_id": "MP-12345", "p_cantidad": 2, "p_porcentaje_descuento": 25.0 }
 ```
-**Output on SUCCESS**: `{ codigo: str, qr_url: str | null, vigente_hasta: datetime | null }` -> GO TO STEP 3
-**Output on FAILURE**:
-  - `FAILURE(timeout)`: La **API de cupones** no responde dentro de `5s` -> reintentar hasta 2 veces (`0.5s`, `1.0s` de espera). Si agota los reintentos -> retornar `504 Gateway Timeout` (`CUPONES_API_TIMEOUT`, `retryable=True`), sin registros locales creados.
-  - `FAILURE(transient_external_error)`: La **API de cupones** responde `502`/`503`/`429` o error de conexión `httpx.RequestError` -> reintentar hasta 2 veces con backoff exponencial. Si persiste -> retornar `502 Bad Gateway` (`CUPONES_API_UNAVAILABLE`, `retryable=True`).
-  - `FAILURE(permanent_external_error)`: La **API de cupones** rechaza la petición con `400`/`422` -> no reintentar; retornar `502 Bad Gateway` (`CUPONES_API_REJECTED`, `retryable=False`).
+**Output on SUCCESS**: `{ codigos: list[str] }` (extraídos de `codigo_cupon`) -> GO TO STEP 3
+**Output on FAILURE** (ninguno crea registros locales):
+  - `FAILURE(timeout)` / error de conexión (`ClienteConexionError`): log `WARNING POSIBLE_ORPHAN_VOUCHER` (la API pudo haber emitido) -> `503` (`CUPONES_API_NO_DISPONIBLE`, `retryable=True`).
+  - `FAILURE(transient_external_error)`: la API responde `5xx` (`ClienteServicioError`) -> `502` (`CUPONES_API_NO_DISPONIBLE`, `retryable=True`).
+  - `FAILURE(configuration_error)`: `X-API-Key` inválida (`ClienteAutenticacionError`) -> log `ERROR` -> `502` (`CUPONES_API_CONFIGURACION`, `retryable=False`).
+  - `FAILURE(conflict)`: la API responde `403` porque el grupo ya tiene otro gerente emisor -> `409` (`GRUPO_CON_OTRO_GERENTE`).
+  - `FAILURE(permanent_external_error)`: la API rechaza la petición con otro `4xx` -> `502` (`CUPONES_API_RECHAZO`, `retryable=False`).
+  - `FAILURE(invalid_response)`: la respuesta no es una lista o algún ítem no trae `codigo_cupon` -> `502` (`CUPONES_API_RESPUESTA_INVALIDA`).
 
 **Observable states during this step**:
-  - Customer/Actor (**Gerente médico**) sees: Spinner activo "Comunicando con el servicio de cupones...".
-  - Operator sees: Llamada saliente hacia `CUPONES_API_BASE_URL/external/vouchers` en métricas de clientes externos.
+  - Customer/Actor (**Gerente médico**) sees: El botón sigue en "Generando cupones...". Ante un error, un mensaje según el `code`. Si `retryable=True`, se agrega "Podés volver a intentarlo".
+  - Operator sees: Llamada saliente a `CUPONES_API_URL/generar_cupones_gerencia`. Ante timeout, log `POSIBLE_ORPHAN_VOUCHER` para verificar en la API si el lote se creó.
   - Database: Sin cambios en PostgreSQL (no se mantiene transacción abierta con lock durante la llamada HTTP externa).
-  - Logs: `[cupones_client] step=2_emision_externa gerente_id=<id> attempt=<n> status=<http_status>`
+  - Logs: `[cupon_service] POSIBLE_ORPHAN_VOUCHER gerente_id=<matricula> cantidad=<n>` (solo ante timeout/conexión).
 
 ---
 
@@ -126,11 +126,11 @@
   - `FAILURE(database_error)`: cualquier otro `SQLAlchemyError` -> `ROLLBACK` -> `ABORT_CLEANUP` -> `500` (`DB_ERROR`, `retryable=True`).
 
 **Observable states during this step**:
-  - Customer/Actor (**Gerente médico**) sees: Confirmación visual con el código numérico (`codigo`), enlace/vista previa del QR (`qr_url`), porcentaje de descuento (`descuento_porcentaje`) y vigencia (`vigente_hasta`).
+  - Customer/Actor (**Gerente médico**) sees: Confirmación visual con una tabla de los **cupones** creados: código numérico (`codigo`) con botón "Copiar", porcentaje de descuento (`descuento_porcentaje`) y vigencia (`vigente_hasta`). No se muestra QR porque la **API de cupones** no lo genera (`qr_url = NULL`, ver RC-4).
   - Operator sees: Nuevo registro en `cupones` con `usado = False`.
   - Database:
     - Tabla `cupones`: nueva fila insertada con `id`, `codigo`, `qr_url`, `descuento_porcentaje`, `gerente_id`, `medico_id`, `paciente_id = NULL`, `usado = False`, `usado_en = NULL`, `vigente_hasta`, `created_at = now()`, `updated_at = now()`.
-  - Logs: `[cupon_repo] step=3_persistencia_ok cupon_id=<id> codigo=<codigo> gerente_id=<gerente_id>`
+  - Logs: `[cupon_service] step=3_persistencia_ok gerente_id=<gerente_id> codigos=<lista>`
 
 ---
 
@@ -246,3 +246,4 @@ Estudio (EstadoEstudio):
 |---|---|---|
 | 2026-10-28 | Especificación inicial creada verificando el modelo `Cupon` en `app/src/core/models/economia.py` y el LEL. | Aprobada para implementación en capas `router -> service -> repo + clients`. |
 | 2026-11-24 | La spec usaba `/external/vouchers` con QR; la API real usa `/generar_cupones_gerencia` con código numérico. | Actualizada a v1.1: código numérico, lote, sin reintentos, `ABORT_CLEANUP` = alerta, `medico_id` movido al Esc. 30. |
+| 2026-11-30 | Revisión contra el código implementado y el issue del Esc. 29 ("mostrar código y QR"): Actors, STEP 2 y STEP 3 todavía mencionaban QR, `/external/vouchers`, reintentos y códigos de error que no existen (`CUPONES_API_TIMEOUT`, `CUPONES_API_UNAVAILABLE`, `CUPONES_API_REJECTED`). | v1.2: STEP 2 alineado con `cupon_service._emitir_en_api` (sin reintentos; códigos `CUPONES_API_NO_DISPONIBLE`, `CUPONES_API_CONFIGURACION`, `GRUPO_CON_OTRO_GERENTE`, `CUPONES_API_RECHAZO`, `CUPONES_API_RESPUESTA_INVALIDA`). Se quitan las menciones al QR (el front muestra código + "Copiar"). Estados observables del front y logs de STEP 1/3 alineados con el código. |
