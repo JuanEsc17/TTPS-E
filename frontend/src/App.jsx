@@ -26,6 +26,7 @@ import EstudiosResultadosPage from "./pages/EstudiosResultadosPage";
 import ResultadoEstudioPage from "./pages/ResultadoEstudioPage";
 import AltaGerenteMedicoPage from "./pages/AltaGerenteMedicoPage";
 import AltaAdministrativoPage from "./pages/AltaAdministrativoPage";
+import CuponesGerenciaPage from "./pages/CuponesGerenciaPage";
 
 const RUTAS_INICIO = [
   { path: "/admin/dashboard", titulo: "Administración general" },
@@ -87,6 +88,10 @@ export default function App() {
           <Route
             path="/cambiar-password"
             element={<CambiarPasswordPage sesion={sesion} onSesion={manejarSesion} />}
+          />
+          <Route
+            path="/gerencia/cupones"
+            element={<CuponesGerenciaPage sesion={sesion} />}
           />
           <Route
             path="/gerencia/patologias"

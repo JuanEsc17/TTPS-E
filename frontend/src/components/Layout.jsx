@@ -17,6 +17,7 @@ const MENU_POR_ROL = {
     ],
     gerente_medico: [
         { to: "/gerencia/patologias", label: "Patologías" },
+        { to: "/gerencia/cupones", label: "Cupones" },
         { to: "/medico/estudios", label: "Estudios" },
     ],
     administrativo: [
