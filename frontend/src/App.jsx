@@ -21,6 +21,7 @@ import DatosCrudosAdminPage from "./pages/DatosCrudosAdminPage";
 import BioinformaticaPage from "./pages/BioinformaticaPage";
 import RegistroMuestraAdminPage from "./pages/RegistroMuestraAdminPage";
 import RemuestreoAdminPage from "./pages/RemuestreoAdminPage";
+import SampleSetsAdminPage from "./pages/SampleSetsAdminPage";
 import PresupuestosAdminPage from "./pages/PresupuestosAdminPage";
 import EstudiosResultadosPage from "./pages/EstudiosResultadosPage";
 import ResultadoEstudioPage from "./pages/ResultadoEstudioPage";
@@ -28,6 +29,7 @@ import AltaGerenteMedicoPage from "./pages/AltaGerenteMedicoPage";
 import AltaAdministrativoPage from "./pages/AltaAdministrativoPage";
 import MedicosAutorizadosPacientePage from "./pages/MedicosAutorizadosPacientePage";
 import HistoriaClinicaPacientePage from "./pages/HistoriaClinicaPacientePage";
+import CuponesGerenciaPage from "./pages/CuponesGerenciaPage";
 
 const RUTAS_INICIO = [
   { path: "/admin/dashboard", titulo: "Administración general" },
@@ -93,6 +95,10 @@ export default function App() {
             element={<CambiarPasswordPage sesion={sesion} onSesion={manejarSesion} />}
           />
           <Route
+            path="/gerencia/cupones"
+            element={<CuponesGerenciaPage sesion={sesion} />}
+          />
+          <Route
             path="/gerencia/patologias"
             element={<PatologiasPage sesion={sesion} />}
           />
@@ -103,6 +109,10 @@ export default function App() {
           <Route
             path="/administracion/muestras"
             element={<RegistroMuestraAdminPage sesion={sesion} />}
+          />
+          <Route
+            path="/administracion/sample-sets"
+            element={<SampleSetsAdminPage sesion={sesion} />}
           />
           <Route
             path="/administracion/remuestreos"

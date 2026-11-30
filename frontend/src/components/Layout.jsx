@@ -18,12 +18,14 @@ const MENU_POR_ROL = {
     ],
     gerente_medico: [
         { to: "/gerencia/patologias", label: "Patologías" },
+        { to: "/gerencia/cupones", label: "Cupones" },
         { to: "/medico/estudios", label: "Estudios" },
         { to: "/medico/pacientes", label: "Pacientes" },
     ],
     administrativo: [
         { to: "/administracion/presupuestos", label: "Presupuestos" },
         { to: "/administracion/muestras", label: "Registro de muestras" },
+        { to: "/administracion/sample-sets", label: "Sample sets" },
         { to: "/administracion/remuestreos", label: "Remuestreos" },
         { to: "/administracion/estudios", label: "Carga de datos ACTG" }],
     bioinformatico: [{ to: "/bioinformatica/cola", label: "Estudios en análisis" }],
