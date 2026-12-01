@@ -1,13 +1,18 @@
-"""Tests integrales para Escenario 13 - Paso 1: CSV automatico al cerrar SampleSet."""
+"""Tests integrales para Escenario 13 (CSV automatico y programacion de retiro FedEx)."""
 from __future__ import annotations
 
 import csv
 import io
+import json
 from datetime import date, datetime, timedelta
 
+import httpx
 from sqlalchemy import select
+from src.clients import FedexClient
 from src.core.database import db
 from src.core.models import (
+    Aviso,
+    CanalAviso,
     CentroExtraccion,
     EntidadAuditable,
     EstadoEstudio,
@@ -27,7 +32,7 @@ from src.core.models import (
     Turno,
     Usuario,
 )
-from src.core.services import almacenamiento_service
+from src.core.services import almacenamiento_service, exportacion_corea_service
 from src.core.services.seguridad import SCOPE_ACCESO_COMPLETO, emitir_token
 
 
@@ -249,10 +254,15 @@ def test_csv_automatico_al_cerrar_sample_set_de_10_y_descarga(app, client, sessi
         "nuevo": f"storage/sample_sets/sample_set_{ss_id}.csv",
     }
 
-    # Detalle de API incluye csv_path y csv_url
+    # Detalle de API incluye csv_path, csv_url y habilitacion directa para FedEx (Ministerio omitido por ahora)
     res_det = client.get(f"/api/sample-sets/{ss_id}", headers=headers_admin)
     assert res_det.status_code == 200
-    assert res_det.get_json()["sample_set"]["csv_url"] == f"/api/sample-sets/{ss_id}/csv"
+    detalle = res_det.get_json()["sample_set"]
+    assert detalle["csv_url"] == f"/api/sample-sets/{ss_id}/csv"
+    assert detalle["autorizacion_ministerio_pdf_path"] is None
+    assert detalle["autorizado_para_envio"] is True
+    assert detalle["habilitado_fedex"] is True
+    assert detalle["autorizacion_ministerio_omitida"] is True
 
     # Descarga de CSV por administrativo
     res_csv = client.get(f"/api/sample-sets/{ss_id}/csv", headers=headers_admin)
@@ -284,6 +294,11 @@ def test_csv_automatico_en_pompe_urgente_y_bloqueo_en_lote_abierto(app, client, 
     assert lote is not None
     assert lote.estado == EstadoSampleSet.ABIERTO
     assert lote.csv_path is None
+    res_det_abierto = client.get(f"/api/sample-sets/{ss_id}", headers=headers_admin)
+    assert res_det_abierto.status_code == 200
+    det_abierto = res_det_abierto.get_json()["sample_set"]
+    assert det_abierto["autorizado_para_envio"] is False
+    assert det_abierto["habilitado_fedex"] is False
     assert client.get(f"/api/sample-sets/{ss_id}/csv", headers=headers_admin).status_code == 409
 
     # Ingresa Pompe urgente: cierra lote parcial de 3 muestras y genera CSV de 3 filas
@@ -299,6 +314,22 @@ def test_csv_automatico_en_pompe_urgente_y_bloqueo_en_lote_abierto(app, client, 
     assert lote.estado == EstadoSampleSet.CERRADO
     assert lote.es_pompe_urgente is True
     assert lote.csv_path == f"storage/sample_sets/sample_set_{ss_id}.csv"
+
+    res_det_pompe = client.get(f"/api/sample-sets/{ss_id}", headers=headers_admin)
+    assert res_det_pompe.status_code == 200
+    det_pompe = res_det_pompe.get_json()["sample_set"]
+    assert det_pompe["autorizado_para_envio"] is True
+    assert det_pompe["habilitado_fedex"] is True
+    assert det_pompe["autorizacion_ministerio_omitida"] is True
+
+    res_avisos = client.get("/api/avisos", headers=headers_admin)
+    assert res_avisos.status_code == 200
+    aviso_pompe = next(
+        (a for a in res_avisos.get_json()["avisos"] if a.get("sample_set_id") == ss_id),
+        None,
+    )
+    assert aviso_pompe is not None
+    assert "FedEx" in aviso_pompe["mensaje"]
 
     # Si falta en disco, descarga lo regenera al vuelo
     with app.app_context():
@@ -352,3 +383,510 @@ def test_abort_cleanup_elimina_csv_si_falla_almacenamiento_o_commit(
     assert session.scalars(select(SampleSet)).all() == []
     with app.app_context():
         assert almacenamiento_service.leer_bytes("storage/sample_sets/sample_set_1.csv") is None
+
+
+def test_programar_retiro_fedex_exitoso_y_auditoria(app, client, session):
+    """El Administrativo programa el retiro con FedEx sobre un SampleSet cerrado y audita los datos."""
+    viaje = _preparar_lote_en_camino(
+        session, cantidad=10, fecha_orden=date(2026, 11, 23), es_pompe_urgente=False
+    )
+    headers_transp = _auth_header_para(app, viaje["u_transp"])
+    headers_admin = _auth_header_para(app, viaje["u_admin"])
+
+    res_llegada = client.post(
+        f"/api/logistica/ordenes-del-dia/{viaje['orden'].id}/llegada-laboratorio-central",
+        headers=headers_transp,
+    )
+    assert res_llegada.status_code == 200
+    ss_id = res_llegada.get_json()["data"]["sample_sets_afectados_ids"][0]
+
+    peticiones: list[dict[str, object]] = []
+    pedido_uuid = "f274b15b-c227-4211-a554-4f367bb4e1ae"
+    url_fedex = f"https://blcecvxqrkvotawkunxk.supabase.co/functions/v1/fedex/retiros/{pedido_uuid}"
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        peticiones.append(
+            {
+                "method": request.method,
+                "url": str(request.url),
+                "auth": request.headers.get("Authorization"),
+                "json": json.loads(request.content),
+            }
+        )
+        return httpx.Response(
+            201,
+            json={
+                "mensaje": "Retiro programado correctamente",
+                "retiro": {
+                    "id": pedido_uuid,
+                    "lugar": "Laboratorio Central - Calle 50 Nro 1200, La Plata",
+                    "fecha_programada": "2027-03-10T14:00:00-03:00",
+                    "url_seguimiento": url_fedex,
+                },
+            },
+        )
+
+    app.config["FEDEX_CLIENT"] = FedexClient(
+        usuario="grupo01",
+        password="secreto",
+        client=httpx.Client(transport=httpx.MockTransport(_handler)),
+    )
+
+    try:
+        res = client.post(
+            f"/api/sample-sets/{ss_id}/retiro-fedex",
+            headers=headers_admin,
+            json={
+                "fecha_retiro": "2027-03-10T14:00:00",
+                "lugar_retiro": "Laboratorio Central - Calle 50 Nro 1200, La Plata",
+            },
+        )
+        assert res.status_code == 200
+        body = res.get_json()
+        assert body["ok"] is True
+        ss_json = body["sample_set"]
+        assert ss_json["id"] == ss_id
+        assert ss_json["estado"] == "cerrado"
+        assert ss_json["retiro_fedex_pedido_id"] == pedido_uuid
+        assert ss_json["retiro_fedex_fecha"] == "2027-03-10T14:00:00"
+        assert ss_json["retiro_fedex_lugar"] == "Laboratorio Central - Calle 50 Nro 1200, La Plata"
+        assert ss_json["retiro_fedex_url"] == url_fedex
+        assert ss_json["habilitado_fedex"] is False
+
+        assert len(peticiones) == 1
+        assert peticiones[0]["method"] == "POST"
+        assert str(peticiones[0]["url"]).endswith("/retiros")
+        assert str(peticiones[0]["auth"]).startswith("Basic ")
+        assert peticiones[0]["json"] == {
+            "lugar": "Laboratorio Central - Calle 50 Nro 1200, La Plata",
+            "fecha_programada": "2027-03-10T14:00:00",
+        }
+
+        lote = session.get(SampleSet, ss_id)
+        assert lote is not None
+        assert lote.estado == EstadoSampleSet.CERRADO
+        assert lote.retiro_fedex_pedido_id == pedido_uuid
+        assert lote.retiro_fedex_url == url_fedex
+        assert lote.retiro_fedex_fecha == datetime(2027, 3, 10, 14, 0, 0)
+
+        # Estudios siguen en En espera de retiro hasta que FedEx retire (STEP 4)
+        for est in viaje["estudios"]:
+            session.refresh(est)
+            assert est.estado == EstadoEstudio.EN_ESPERA_RETIRO
+
+        # Audita los campos de FedEx
+        reg = session.scalar(
+            select(RegistroModificacion).where(
+                RegistroModificacion.entidad_tipo == EntidadAuditable.SAMPLE_SET,
+                RegistroModificacion.entidad_id == ss_id,
+                RegistroModificacion.accion == TipoAccionAuditoria.MODIFICACION,
+                RegistroModificacion.motivo.like("%FedEx%"),
+            )
+        )
+        assert reg is not None
+        assert reg.usuario_id == viaje["u_admin"].id
+        assert reg.origen == "usuario"
+        assert reg.cambios["retiro_fedex_pedido_id"]["nuevo"] == pedido_uuid
+
+        # Segundo intento sobre el mismo lote -> 409 RETIRO_FEDEX_YA_PROGRAMADO
+        res_dup = client.post(
+            f"/api/sample-sets/{ss_id}/retiro-fedex",
+            headers=headers_admin,
+            json={
+                "fecha_retiro": "2027-03-11T10:00:00",
+                "lugar_retiro": "Laboratorio Central",
+            },
+        )
+        assert res_dup.status_code == 409
+        assert res_dup.get_json()["code"] == "RETIRO_FEDEX_YA_PROGRAMADO"
+    finally:
+        app.config.pop("FEDEX_CLIENT", None)
+
+
+def test_programar_retiro_fedex_validaciones_permisos_y_lote_abierto(app, client, session):
+    """Valida rol administrativo, lote cerrado, dias habiles/feriados, banda 09-18 y formato."""
+    viaje_abierto = _preparar_lote_en_camino(
+        session, cantidad=2, fecha_orden=date(2026, 11, 24), es_pompe_urgente=False
+    )
+    headers_transp = _auth_header_para(app, viaje_abierto["u_transp"])
+    headers_admin = _auth_header_para(app, viaje_abierto["u_admin"])
+    headers_med = _auth_header_para(app, viaje_abierto["u_med"])
+
+    res_abierto = client.post(
+        f"/api/logistica/ordenes-del-dia/{viaje_abierto['orden'].id}/llegada-laboratorio-central",
+        headers=headers_transp,
+    )
+    assert res_abierto.status_code == 200
+    ss_id = res_abierto.get_json()["data"]["sample_sets_afectados_ids"][0]
+
+    # Permisos y 404/409
+    assert (
+        client.post(
+            f"/api/sample-sets/{ss_id}/retiro-fedex",
+            headers=headers_med,
+            json={"fecha_retiro": "2027-03-10T14:00:00", "lugar_retiro": "La Plata"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/sample-sets/999999/retiro-fedex",
+            headers=headers_admin,
+            json={"fecha_retiro": "2027-03-10T14:00:00", "lugar_retiro": "La Plata"},
+        ).status_code
+        == 404
+    )
+    res_lote_abierto = client.post(
+        f"/api/sample-sets/{ss_id}/retiro-fedex",
+        headers=headers_admin,
+        json={"fecha_retiro": "2027-03-10T14:00:00", "lugar_retiro": "La Plata"},
+    )
+    assert res_lote_abierto.status_code == 409
+    assert res_lote_abierto.get_json()["code"] == "SAMPLE_SET_NO_HABILITADO_FEDEX"
+
+    # Cerramos con Pompe urgente para validar reglas de calendario/horario sin llamar a FedEx
+    viaje_pompe = _preparar_lote_en_camino(
+        session, cantidad=1, fecha_orden=date(2026, 11, 25), es_pompe_urgente=True
+    )
+    assert (
+        client.post(
+            f"/api/logistica/ordenes-del-dia/{viaje_pompe['orden'].id}/llegada-laboratorio-central",
+            headers=headers_transp,
+        ).status_code
+        == 200
+    )
+
+    casos_invalidos = [
+        ("2027-03-13T14:00:00", "La Plata"),  # Sabado
+        ("2027-03-14T14:00:00", "La Plata"),  # Domingo
+        ("2027-05-25T14:00:00", "La Plata"),  # Feriado nacional (25 de Mayo, martes)
+        ("2027-03-10T08:59:00", "La Plata"),  # Antes de 09:00
+        ("2027-03-10T18:01:00", "La Plata"),  # Despues de 18:00
+        ("2020-01-15T14:00:00", "La Plata"),  # Fecha pasada
+        ("2027-03-10T14:00:00Z", "La Plata"),  # Sufijo horario Z rechazado
+        ("2027-03-10T14:00:00", "   "),        # Lugar vacio
+    ]
+    for fecha_invalida, lugar_invalido in casos_invalidos:
+        res_400 = client.post(
+            f"/api/sample-sets/{ss_id}/retiro-fedex",
+            headers=headers_admin,
+            json={"fecha_retiro": fecha_invalida, "lugar_retiro": lugar_invalido},
+        )
+        assert res_400.status_code == 400
+
+
+def test_programar_retiro_fedex_reintentos_y_rollback_si_falla(
+    app, client, session, monkeypatch
+):
+    """Reintenta 2 veces con backoff 1s ante 503; si falla totalmente retorna 502 sin ensuciar el lote."""
+    viaje = _preparar_lote_en_camino(
+        session, cantidad=1, fecha_orden=date(2026, 11, 26), es_pompe_urgente=True
+    )
+    headers_transp = _auth_header_para(app, viaje["u_transp"])
+    headers_admin = _auth_header_para(app, viaje["u_admin"])
+
+    res_cierre = client.post(
+        f"/api/logistica/ordenes-del-dia/{viaje['orden'].id}/llegada-laboratorio-central",
+        headers=headers_transp,
+    )
+    assert res_cierre.status_code == 200
+    ss_id = res_cierre.get_json()["data"]["sample_sets_afectados_ids"][0]
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(exportacion_corea_service.time_mod, "sleep", lambda s: sleeps.append(s))
+
+    intentos = 0
+
+    def _handler_caido(_req: httpx.Request) -> httpx.Response:
+        nonlocal intentos
+        intentos += 1
+        return httpx.Response(503, json={"error": "FedEx caido"})
+
+    app.config["FEDEX_CLIENT"] = FedexClient(
+        usuario="grupo01",
+        password="secreto",
+        client=httpx.Client(transport=httpx.MockTransport(_handler_caido)),
+    )
+
+    try:
+        res_502 = client.post(
+            f"/api/sample-sets/{ss_id}/retiro-fedex",
+            headers=headers_admin,
+            json={"fecha_retiro": "2027-03-10T11:30:00", "lugar_retiro": "La Plata"},
+        )
+        assert res_502.status_code == 502
+        assert res_502.get_json()["code"] == "FEDEX_NO_DISPONIBLE"
+        assert res_502.get_json()["retryable"] is True
+        assert intentos == 3
+        assert sleeps == [1.0, 1.0]
+
+        lote = session.get(SampleSet, ss_id)
+        assert lote is not None
+        assert lote.retiro_fedex_pedido_id is None
+        assert lote.retiro_fedex_fecha is None
+
+        # Al recuperarse FedEx (falla 1 vez y responde 201 en el 2do intento) el admin puede reintentar
+        sleeps.clear()
+        intentos_rec = 0
+
+        def _handler_recupera(_req: httpx.Request) -> httpx.Response:
+            nonlocal intentos_rec
+            intentos_rec += 1
+            if intentos_rec == 1:
+                return httpx.Response(503, json={"error": "Timeout transitorio"})
+            return httpx.Response(
+                201,
+                json={
+                    "mensaje": "OK",
+                    "retiro": {
+                        "id": "uuid-recuperado-1",
+                        "url_seguimiento": "https://fedex.test/retiros/uuid-recuperado-1",
+                    },
+                },
+            )
+
+        app.config["FEDEX_CLIENT"] = FedexClient(
+            usuario="grupo01",
+            password="secreto",
+            client=httpx.Client(transport=httpx.MockTransport(_handler_recupera)),
+        )
+        res_ok = client.post(
+            f"/api/sample-sets/{ss_id}/retiro-fedex",
+            headers=headers_admin,
+            json={"fecha_retiro": "2027-03-10T11:30", "lugar_retiro": "La Plata"},
+        )
+        assert res_ok.status_code == 200
+        assert intentos_rec == 2
+        assert sleeps == [1.0]
+        assert res_ok.get_json()["sample_set"]["retiro_fedex_pedido_id"] == "uuid-recuperado-1"
+    finally:
+        app.config.pop("FEDEX_CLIENT", None)
+
+
+def test_sincronizar_fedex_programado_luego_retirado_y_idempotencia(app, client, session):
+    """Consulta FedEx: si sigue PROGRAMADO no muta; al informar RETIRADO pasa lote y estudios a En viaje a Corea."""
+    viaje = _preparar_lote_en_camino(
+        session, cantidad=10, fecha_orden=date(2026, 11, 27), es_pompe_urgente=False
+    )
+    headers_transp = _auth_header_para(app, viaje["u_transp"])
+    headers_admin = _auth_header_para(app, viaje["u_admin"])
+
+    assert (
+        client.post(
+            f"/api/logistica/ordenes-del-dia/{viaje['orden'].id}/llegada-laboratorio-central",
+            headers=headers_transp,
+        ).status_code
+        == 200
+    )
+    ss_id = session.scalars(select(SampleSet)).one().id
+
+    pedido_uuid = "uuid-step4-10"
+    estado_remoto = {"estado": "PROGRAMADO"}
+    consultas_fedex = 0
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal consultas_fedex
+        if request.method == "POST" and request.url.path.endswith("/retiros"):
+            return httpx.Response(
+                201,
+                json={
+                    "retiro": {
+                        "id": pedido_uuid,
+                        "url_seguimiento": f"https://fedex.test/retiros/{pedido_uuid}",
+                    }
+                },
+            )
+        if request.method == "GET" and request.url.path.endswith(f"/retiros/{pedido_uuid}"):
+            consultas_fedex += 1
+            return httpx.Response(
+                200,
+                json={
+                    "id": pedido_uuid,
+                    "estado": estado_remoto["estado"],
+                    "fecha_programada": "2027-03-10T14:00:00-03:00",
+                },
+            )
+        return httpx.Response(404)
+
+    app.config["FEDEX_CLIENT"] = FedexClient(
+        usuario="grupo01",
+        password="secreto",
+        client=httpx.Client(transport=httpx.MockTransport(_handler)),
+    )
+
+    try:
+        assert (
+            client.post(
+                f"/api/sample-sets/{ss_id}/retiro-fedex",
+                headers=headers_admin,
+                json={"fecha_retiro": "2027-03-10T14:00:00", "lugar_retiro": "La Plata"},
+            ).status_code
+            == 200
+        )
+
+        # 1) Mientras FedEx responde PROGRAMADO, no transiciona nada
+        res_prog = client.post(
+            f"/api/sample-sets/{ss_id}/sincronizar-fedex",
+            headers=headers_admin,
+        )
+        assert res_prog.status_code == 200
+        body_prog = res_prog.get_json()
+        assert body_prog["retiro_fedex_estado"] == "PROGRAMADO"
+        assert body_prog["transicion_realizada"] is False
+        assert body_prog["sample_set"]["estado"] == "cerrado"
+
+        # 2) FedEx alcanza la fecha y devuelve RETIRADO -> lote y 10 estudios pasan a En viaje a Corea
+        estado_remoto["estado"] = "RETIRADO"
+        res_ret = client.post(
+            f"/api/sample-sets/{ss_id}/sincronizar-fedex",
+            headers=headers_admin,
+        )
+        assert res_ret.status_code == 200
+        body_ret = res_ret.get_json()
+        assert body_ret["retiro_fedex_estado"] == "RETIRADO"
+        assert body_ret["transicion_realizada"] is True
+        assert len(body_ret["estudios_actualizados_ids"]) == 10
+        assert body_ret["sample_set"]["estado"] == "en_viaje_a_corea"
+
+        lote = session.get(SampleSet, ss_id)
+        assert lote is not None
+        assert lote.estado == EstadoSampleSet.EN_VIAJE_COREA
+        for est in viaje["estudios"]:
+            session.refresh(est)
+            assert est.estado == EstadoEstudio.EN_VIAJE_COREA
+
+        # Audita transicion de SampleSet y de cada Estudio
+        reg_ss = session.scalar(
+            select(RegistroModificacion).where(
+                RegistroModificacion.entidad_tipo == EntidadAuditable.SAMPLE_SET,
+                RegistroModificacion.entidad_id == ss_id,
+                RegistroModificacion.accion == TipoAccionAuditoria.CAMBIO_ESTADO,
+                RegistroModificacion.motivo.like("%FedEx%"),
+            )
+        )
+        assert reg_ss is not None
+        assert reg_ss.cambios["estado"] == {
+            "anterior": "cerrado",
+            "nuevo": "en_viaje_a_corea",
+        }
+        regs_est = session.scalars(
+            select(RegistroModificacion).where(
+                RegistroModificacion.entidad_tipo == EntidadAuditable.ESTUDIO,
+                RegistroModificacion.accion == TipoAccionAuditoria.CAMBIO_ESTADO,
+                RegistroModificacion.motivo.like("%FedEx%"),
+            )
+        ).all()
+        assert len(regs_est) == 10
+
+        # Aviso in-app al administrativo
+        avisos = session.scalars(
+            select(Aviso).where(
+                Aviso.usuario_id == viaje["u_admin"].id,
+                Aviso.canal == CanalAviso.APP,
+            )
+        ).all()
+        assert any("En viaje a Corea" in av.mensaje and f"#{ss_id}" in av.mensaje for av in avisos)
+
+        # 3) Re-sincronizacion posterior es idempotente sin volver a consultar FedEx
+        consultas_antes = consultas_fedex
+        res_idem = client.post(
+            f"/api/sample-sets/{ss_id}/sincronizar-fedex",
+            headers=headers_admin,
+        )
+        assert res_idem.status_code == 200
+        assert res_idem.get_json()["transicion_realizada"] is False
+        assert consultas_fedex == consultas_antes
+    finally:
+        app.config.pop("FEDEX_CLIENT", None)
+
+
+def test_sincronizar_fedex_errores_permisos_y_recuperacion(app, client, session, monkeypatch):
+    """Valida permisos/estado 409, errores de red 502/404 y recuperacion posterior por endpoint."""
+    viaje = _preparar_lote_en_camino(
+        session, cantidad=1, fecha_orden=date(2026, 11, 28), es_pompe_urgente=True
+    )
+    headers_transp = _auth_header_para(app, viaje["u_transp"])
+    headers_admin = _auth_header_para(app, viaje["u_admin"])
+    headers_med = _auth_header_para(app, viaje["u_med"])
+
+    assert (
+        client.post(
+            f"/api/logistica/ordenes-del-dia/{viaje['orden'].id}/llegada-laboratorio-central",
+            headers=headers_transp,
+        ).status_code
+        == 200
+    )
+    ss_id = session.scalars(select(SampleSet)).one().id
+
+    # Sin retiro programado -> 409 RETIRO_FEDEX_NO_PROGRAMADO; 403 medico; 404 inexistente
+    assert (
+        client.post(f"/api/sample-sets/{ss_id}/sincronizar-fedex", headers=headers_med).status_code
+        == 403
+    )
+    assert (
+        client.post("/api/sample-sets/999999/sincronizar-fedex", headers=headers_admin).status_code
+        == 404
+    )
+    res_sin_fedex = client.post(
+        f"/api/sample-sets/{ss_id}/sincronizar-fedex", headers=headers_admin
+    )
+    assert res_sin_fedex.status_code == 409
+    assert res_sin_fedex.get_json()["code"] == "RETIRO_FEDEX_NO_PROGRAMADO"
+
+    # Programamos retiro con FedEx
+    modo = {"estado": "503"}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(201, json={"retiro": {"id": "uuid-cli-1"}})
+        if modo["estado"] == "503":
+            return httpx.Response(503, json={"error": "FedEx caido"})
+        if modo["estado"] == "404":
+            return httpx.Response(404, json={"error": "UUID no encontrado"})
+        return httpx.Response(200, json={"id": "uuid-cli-1", "estado": "RETIRADO"})
+
+    app.config["FEDEX_CLIENT"] = FedexClient(
+        usuario="grupo01",
+        password="secreto",
+        client=httpx.Client(transport=httpx.MockTransport(_handler)),
+    )
+    monkeypatch.setattr(exportacion_corea_service.time_mod, "sleep", lambda _s: None)
+
+    try:
+        assert (
+            client.post(
+                f"/api/sample-sets/{ss_id}/retiro-fedex",
+                headers=headers_admin,
+                json={"fecha_retiro": "2027-03-10T10:00:00", "lugar_retiro": "La Plata"},
+            ).status_code
+            == 200
+        )
+
+        # Error 503 de FedEx -> 502 FEDEX_NO_DISPONIBLE sin alterar lote
+        res_502 = client.post(
+            f"/api/sample-sets/{ss_id}/sincronizar-fedex", headers=headers_admin
+        )
+        assert res_502.status_code == 502
+        assert res_502.get_json()["code"] == "FEDEX_NO_DISPONIBLE"
+
+        # Error 404 de FedEx -> 404 FEDEX_RETIRO_NO_ENCONTRADO
+        modo["estado"] = "404"
+        res_404 = client.post(
+            f"/api/sample-sets/{ss_id}/sincronizar-fedex", headers=headers_admin
+        )
+        assert res_404.status_code == 404
+        assert res_404.get_json()["code"] == "FEDEX_RETIRO_NO_ENCONTRADO"
+
+        # Al recuperarse FedEx y devolver RETIRADO, el endpoint sincroniza el lote parcial Pompe urgente
+        modo["estado"] = "RETIRADO"
+        res_ok = client.post(
+            f"/api/sample-sets/{ss_id}/sincronizar-fedex", headers=headers_admin
+        )
+        assert res_ok.status_code == 200
+        assert res_ok.get_json()["transicion_realizada"] is True
+
+        lote = session.get(SampleSet, ss_id)
+        assert lote is not None
+        assert lote.estado == EstadoSampleSet.EN_VIAJE_COREA
+    finally:
+        app.config.pop("FEDEX_CLIENT", None)

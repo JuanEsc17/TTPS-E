@@ -3,11 +3,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from flask import Blueprint, Response, jsonify, request
+from flask import Blueprint, Response, g, jsonify, request
 from src.core.models import Rol
+from src.core.services.exportacion_corea_service import ExportacionCoreaService
 from src.core.services.sample_set_service import SampleSetService
 from src.web.decorators.auth import requiere_sesion
-from src.web.validators.sample_sets_validator import validar_filtro_estado_sample_set
+from src.web.validators.sample_sets_validator import (
+    validar_filtro_estado_sample_set,
+    validar_programar_retiro_fedex,
+)
 
 sample_sets_bp = Blueprint("sample_sets", __name__, url_prefix="/api/sample-sets")
 
@@ -44,4 +48,32 @@ def descargar_csv_sample_set(sample_set_id: int) -> Any:
             "X-Content-Type-Options": "nosniff",
         },
     )
+
+
+@sample_sets_bp.post("/<int:sample_set_id>/retiro-fedex")
+@requiere_sesion(roles=[Rol.ADMINISTRATIVO])
+def programar_retiro_fedex(sample_set_id: int) -> tuple[Any, int]:
+    """Programa el retiro internacional con FedEx para un SampleSet cerrado (Escenario 13)."""
+    fecha_retiro, lugar_retiro = validar_programar_retiro_fedex(
+        request.get_json(silent=True)
+    )
+    lote = ExportacionCoreaService.programar_retiro_fedex(
+        sample_set_id,
+        fecha_retiro=fecha_retiro,
+        lugar_retiro=lugar_retiro,
+        usuario_id=g.usuario_actual.id,
+    )
+    return jsonify({"ok": True, "sample_set": lote}), 200
+
+
+@sample_sets_bp.post("/<int:sample_set_id>/sincronizar-fedex")
+@requiere_sesion(roles=[Rol.ADMINISTRATIVO])
+def sincronizar_retiro_fedex(sample_set_id: int) -> tuple[Any, int]:
+    """Consulta el estado del retiro en FedEx y transiciona a En viaje a Corea si fue RETIRADO."""
+    resultado = ExportacionCoreaService.sincronizar_estado_fedex(
+        sample_set_id,
+        usuario_id=g.usuario_actual.id,
+        origen="usuario",
+    )
+    return jsonify({"ok": True, **resultado}), 200
 

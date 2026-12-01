@@ -81,3 +81,58 @@ export async function descargarCsvSampleSetRequest({ token, sampleSetId }) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     return nombreArchivo;
 }
+
+function normalizarFechaLocal(fechaRaw) {
+    const limpia = String(fechaRaw || "").trim();
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(limpia)) {
+        return `${limpia}:00`;
+    }
+    return limpia;
+}
+
+export async function programarRetiroFedexRequest({
+    token,
+    sampleSetId,
+    fechaRetiro,
+    lugarRetiro,
+}) {
+    const resp = await fetch(`/api/sample-sets/${sampleSetId}/retiro-fedex`, {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+            fecha_retiro: normalizarFechaLocal(fechaRetiro),
+            lugar_retiro: String(lugarRetiro || "").trim(),
+        }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.ok) {
+        const err = new Error(
+            data.error || "No se pudo programar el retiro con FedEx."
+        );
+        err.code = data.code;
+        err.status = resp.status;
+        throw err;
+    }
+    return data.sample_set;
+}
+
+export async function sincronizarFedexRequest({ token, sampleSetId, signal } = {}) {
+    const resp = await fetch(`/api/sample-sets/${sampleSetId}/sincronizar-fedex`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        signal,
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.ok) {
+        const err = new Error(
+            data.error || "No se pudo consultar el seguimiento en FedEx."
+        );
+        err.code = data.code;
+        err.status = resp.status;
+        throw err;
+    }
+    return data;
+}

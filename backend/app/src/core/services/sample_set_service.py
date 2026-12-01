@@ -181,6 +181,10 @@ class SampleSetService:
                 }
             )
 
+        cerrado_con_csv = bool(
+            sample_set.estado in (EstadoSampleSet.CERRADO, EstadoSampleSet.EN_VIAJE_COREA)
+            and sample_set.csv_path
+        )
         return {
             "id": sample_set.id,
             "estado": sample_set.estado.value,
@@ -193,6 +197,22 @@ class SampleSetService:
                 f"/api/sample-sets/{sample_set.id}/csv" if sample_set.csv_path else None
             ),
             "autorizacion_ministerio_pdf_path": sample_set.autorizacion_ministerio_pdf_path,
+            "autorizado_para_envio": cerrado_con_csv,
+            "habilitado_fedex": bool(
+                sample_set.estado == EstadoSampleSet.CERRADO
+                and sample_set.csv_path
+                and not sample_set.retiro_fedex_pedido_id
+            ),
+            "autorizacion_ministerio_omitida": bool(
+                cerrado_con_csv and not sample_set.autorizacion_ministerio_pdf_path
+            ),
+            "retiro_fedex_fecha": (
+                sample_set.retiro_fedex_fecha.isoformat()
+                if sample_set.retiro_fedex_fecha
+                else None
+            ),
+            "retiro_fedex_lugar": sample_set.retiro_fedex_lugar,
+            "retiro_fedex_url": sample_set.retiro_fedex_url,
             "retiro_fedex_pedido_id": sample_set.retiro_fedex_pedido_id,
             "muestras_ids": [m.id for m in muestras_ordenadas],
             "muestras": muestras_detalle,
@@ -270,7 +290,8 @@ class SampleSetService:
         etiqueta_urgente = " · POMPE URGENTE" if sample_set.es_pompe_urgente else ""
         mensaje_aviso = (
             f"SampleSet #{sample_set.id} cerrado ({cantidad}/{MUESTRAS_POR_SAMPLE_SET} "
-            f"muestras{etiqueta_urgente}) y pasado a En espera de retiro (CSV generado)."
+            f"muestras{etiqueta_urgente}), pasado a En espera de retiro y autorizado "
+            "para programar retiro con FedEx (CSV generado)."
         )
         for admin_uid in SampleSetRepo.listar_usuarios_administrativos_ids():
             SampleSetRepo.crear_aviso(usuario_id=admin_uid, mensaje=mensaje_aviso)

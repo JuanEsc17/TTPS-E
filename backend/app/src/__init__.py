@@ -116,6 +116,7 @@ def create_app(config: dict | None = None) -> Flask:
             f"Procesados: {resumen['total_procesados']} | "
             f"Errores: {len(resumen['errores'])}"
         )
+
     app.register_blueprint(admin_usuarios_bp)   
     
     return app

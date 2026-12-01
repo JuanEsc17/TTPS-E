@@ -49,11 +49,11 @@
 | Sistema (`LogisticaService`) | Genera automáticamente el `CSV` al cerrarse el `Sample set` y lo envía a la `API del Ministerio de Salud`. |
 | `API del Ministerio de Salud` | Recibe el `CSV` con los `Paciente`s del `Sample set` y devuelve el PDF de `Autorización del Ministerio` para aduana. |
 | `Administrativo` | Programa el día, la hora y el lugar del retiro del `Sample set` con `FedEx`. |
-| `FedEx` (API / Simulador externo) | Recibe la solicitud de retiro programado y, a la hora pactada, impacta en la `retiro_fedex_url` del sistema confirmando el retiro del paquete. |
-| Capa `router` (`Flask Blueprint`) | Expone `GET /api/sample-sets/{sample_set_id}/csv`, `POST /api/sample-sets/{sample_set_id}/retiro-fedex` (para el `Administrativo`) y `POST /api/webhooks/fedex/sample-sets/{sample_set_id}/retirado` (callback de `FedEx`). |
-| Capa `service` (`LogisticaService`) | Orquesta la generación del `CSV`, el llamado al Ministerio, la programación en `FedEx` y la transición a `En viaje a Corea`. |
-| Capa `repo` (`SampleSetRepo`, `EstudioRepo`, `AvisoRepo`) | Persiste las rutas de archivos, datos de `FedEx` y estados en `PostgreSQL`. |
-| Capa `clients` (`MinisterioSaludClient`, `FedExClient`) | Clientes HTTP (`httpx`) hacia la `API del Ministerio de Salud` y el módulo de `FedEx`. |
+| `FedEx` (API / Simulador externo) | Recibe la solicitud de retiro programado (`POST /retiros`) y expone el estado (`GET /retiros/{uuid}`: `PROGRAMADO` hasta la fecha pactada, `RETIRADO` al alcanzarse). |
+| Capa `router` (`Flask Blueprint`) | Expone `GET /api/sample-sets/{sample_set_id}/csv`, `POST /api/sample-sets/{sample_set_id}/retiro-fedex` y `POST /api/sample-sets/{sample_set_id}/sincronizar-fedex` (para el `Administrativo`). |
+| Capa `service` (`SampleSetService`, `ExportacionCoreaService`) | Orquesta el armado/CSV, programación de retiro en `FedEx`, consulta de seguimiento y transición a `En viaje a Corea`. |
+| Capa `repo` (`SampleSetRepo`) | Persiste las rutas de archivos, datos de `FedEx`, avisos y estados en `PostgreSQL`. |
+| Capa `clients` (`MinisterioSaludClient`, `FedexClient`) | Clientes HTTP (`httpx`) hacia la `API del Ministerio de Salud` y el módulo de `FedEx`. |
 
 ---
 
@@ -98,6 +98,8 @@
 ---
 
 ### STEP 2: Envío automático del CSV a la API del Ministerio de Salud y recepción del PDF de Autorización
+> **Estado temporal (pendiente definición de API externa):** Mientras se consulta la integración de la `API del Ministerio de Salud`, al cerrarse el `SampleSet` y generarse el `CSV` en STEP 1, el lote queda habilitado y autorizado directamente (`autorizado_para_envio = True`, `habilitado_fedex = True`) con `estado = cerrado` y `autorizacion_ministerio_pdf_path = None` para poder avanzar con FedEx en STEP 3 sin bloquear el cierre.
+
 **Actor**: `service` -> `clients` (`MinisterioSaludClient.solicitar_autorizacion`) -> `repo` (`SampleSetRepo`, `AvisoRepo`)
 **Action**:
 1. Envía mediante petición HTTP `multipart/form-data` el archivo `CSV` generado en STEP 1 a la `API del Ministerio de Salud` sin requerir intervención del `Administrativo`.
@@ -120,15 +122,14 @@
 ---
 
 ### STEP 3: Programación del retiro del Sample Set con FedEx por el Administrativo
-**Actor**: `Administrativo` -> `router` -> `service` (`LogisticaService.programar_retiro_fedex`) -> `clients` (`FedExClient`) -> `repo` (`SampleSetRepo`)
+**Actor**: `Administrativo` -> `router` -> `service` (`ExportacionCoreaService.programar_retiro_fedex`) -> `clients` (`FedexClient.programar_retiro`) -> `repo` (`SampleSetRepo`)
 **Action**:
 1. Verifica que el usuario autenticado tenga `Rol.ADMINISTRATIVO`.
-2. Verifica que `sample_set.estado == EstadoSampleSet.CERRADO` y que `sample_set.autorizacion_ministerio_pdf_path IS NOT NULL` (no se puede despachar a Corea sin el permiso ministerial).
-3. Valida que la fecha y hora de retiro (`retiro_fedex_fecha`) caiga en día hábil (lunes a viernes, no feriado) dentro del horario de atención del laboratorio central (`09:00` a `18:00`).
-4. Construye la URL de callback (`retiro_fedex_url = "{BASE_URL}/api/webhooks/fedex/sample-sets/{sample_set_id}/retirado"`).
-5. Invoca la API del módulo externo de `FedEx` enviando `sample_set_id`, `fecha_hora_retiro`, `lugar_retiro` y `callback_url`.
-6. Persiste en `sample_sets`: `retiro_fedex_fecha`, `retiro_fedex_lugar`, `retiro_fedex_url` y `retiro_fedex_pedido_id` devuelto por `FedEx`, y registra estos cambios en `registro_modificaciones` (`entidad_tipo = 'sample_set'`, `accion = 'modificacion'`, `usuario_id = usuario_actual.id`, `origen = 'usuario'`). El `SampleSet` permanece en `EstadoSampleSet.CERRADO` (y los estudios en `EstadoEstudio.EN_ESPERA_RETIRO`) hasta que se cumpla la hora de retiro e impacte el callback de `FedEx`.
-**Timeout**: 10s
+2. Verifica que `sample_set.estado == EstadoSampleSet.CERRADO` y `sample_set.csv_path IS NOT NULL` (y `autorizacion_ministerio_pdf_path IS NOT NULL` una vez reactivada la API del Ministerio; temporalmente habilitado directo con `csv_path`).
+3. Valida que la fecha y hora de retiro (`fecha_retiro`) sea futura y caiga en día hábil (lunes a viernes, no feriado) dentro del horario de atención del laboratorio central (`09:00` a `18:00`, formato local `YYYY-MM-DDTHH:mm:ss` sin zona horaria).
+4. Invoca `FedexClient.programar_retiro(lugar, fecha_programada)` contra `POST {FEDEX_URL}/retiros` (Basic Auth).
+5. Persiste en `sample_sets`: `retiro_fedex_fecha`, `retiro_fedex_lugar`, `retiro_fedex_url` (`retiro.url_seguimiento` devuelta por FedEx) y `retiro_fedex_pedido_id` (`retiro.id` UUID devuelto por FedEx), y registra estos cambios en `registro_modificaciones` (`entidad_tipo = 'sample_set'`, `accion = 'modificacion'`, `usuario_id = usuario_actual.id`, `origen = 'usuario'`). El `SampleSet` permanece en `EstadoSampleSet.CERRADO` (y los estudios en `EstadoEstudio.EN_ESPERA_RETIRO`) hasta que FedEx pase el retiro a `RETIRADO` en STEP 4.
+**Timeout**: 15s
 **Input**:
 ```json
 {
@@ -137,43 +138,41 @@
   "lugar_retiro": "Laboratorio Central - Calle 50 Nro 1200, La Plata"
 }
 ```
-**Output on SUCCESS**: `{ sample_set_id: 12, retiro_fedex_pedido_id: "FDX-2026-0012", retiro_fedex_fecha: "2026-10-29T14:00:00", retiro_fedex_url: "..." }` -> GO TO STEP 4
+**Output on SUCCESS**: `{ ok: true, sample_set: { id: 12, estado: "cerrado", retiro_fedex_pedido_id: "f274b15b-c227-4211-a554-4f367bb4e1ae", retiro_fedex_fecha: "2026-10-29T14:00:00", retiro_fedex_lugar: "...", retiro_fedex_url: "...", habilitado_fedex: false, ... } }` -> GO TO STEP 4
 **Output on FAILURE**:
   - `FAILURE(forbidden)`: El usuario no tiene `Rol.ADMINISTRATIVO` -> retornar HTTP `403 Forbidden`.
-  - `FAILURE(invalid_state)`: `sample_set.estado != EstadoSampleSet.CERRADO` o `sample_set.autorizacion_ministerio_pdf_path is None` -> retornar HTTP `409 Conflict` (`code: "FALTA_AUTORIZACION_MINISTERIO_O_ESTADO_INVALIDO"`).
-  - `FAILURE(validation_error)`: `fecha_retiro` está fuera de lunes a viernes de 09:00 a 18:00, es feriado o está en el pasado -> retornar HTTP `400 Bad Request` (`code: "HORARIO_RETIRO_FEDEX_INVALIDO"`).
+  - `FAILURE(invalid_state)`: `sample_set.estado != EstadoSampleSet.CERRADO` o falta habilitación/CSV -> retornar HTTP `409 Conflict` (`code: "SAMPLE_SET_NO_HABILITADO_FEDEX"`).
+  - `FAILURE(validation_error)`: `fecha_retiro` está fuera de lunes a viernes de 09:00 a 18:00, es feriado, tiene formato inválido o está en el pasado, o `lugar_retiro` es inválido -> retornar HTTP `400 Bad Request` (`code: "HORARIO_RETIRO_FEDEX_INVALIDO"` o `"LUGAR_RETIRO_FEDEX_INVALIDO"`).
   - `FAILURE(conflict)`: El `SampleSet` ya tiene un pedido de retiro activo en `FedEx` (`retiro_fedex_pedido_id IS NOT NULL`) -> retornar HTTP `409 Conflict` (`code: "RETIRO_FEDEX_YA_PROGRAMADO"`).
-  - `FAILURE(external_api_error)`: La API de `FedEx` falla o da timeout -> reintentar 2 veces con backoff de 1s; si falla, `ABORT_CLEANUP` y retornar HTTP `502 Bad Gateway` (`retryable: true`).
+  - `FAILURE(external_api_error)`: La API de `FedEx` falla o da timeout -> reintentar 2 veces con backoff de 1s ante errores transitorios (`5xx` / red); si persiste, `ABORT_CLEANUP` y retornar HTTP `502 Bad Gateway` (`retryable: true`).
 
 **Observable states during this step**:
   - Customer/Actor (`Paciente`) sees: `Estudio` en `En espera de retiro`.
-  - Operator (`Administrativo`) sees: Retiro programado con `FedEx` (`Pedido #FDX-2026-0012` para el `2026-10-29 14:00`).
-  - Database: Tabla `sample_sets` con `retiro_fedex_fecha`, `retiro_fedex_lugar`, `retiro_fedex_url` y `retiro_fedex_pedido_id = 'FDX-2026-0012'`.
-  - Logs: `[fedex_client] retiro_programado sample_set_id=12 pedido_id="FDX-2026-0012" fecha="2026-10-29T14:00:00"`
+  - Operator (`Administrativo`) sees: Retiro programado con `FedEx` (`Pedido` UUID para la fecha/hora elegida + URL de seguimiento).
+  - Database: Tabla `sample_sets` con `retiro_fedex_fecha`, `retiro_fedex_lugar`, `retiro_fedex_url` y `retiro_fedex_pedido_id`.
+  - Logs: `[fedex_client] retiro_programado sample_set_id=12 pedido_id="f274b15b-c227-4211-a554-4f367bb4e1ae" fecha="2026-10-29T14:00:00"`
 
 ---
 
-### STEP 4: Ejecución del retiro por FedEx y transición a `En viaje a Corea`
-**Actor**: `FedEx` -> `router` (`POST /api/webhooks/fedex/sample-sets/{sample_set_id}/retirado`) -> `service` (`LogisticaService.confirmar_retiro_fedex`) -> `repo` (`SampleSetRepo`, `EstudioRepo`)
-**Action**: En el día y hora programados, el módulo de `FedEx` invoca la URL (`retiro_fedex_url`) que le fue indicada en STEP 3:
+### STEP 4: Consulta de retiro en FedEx y transición a `En viaje a Corea`
+**Actor**: `Administrativo` -> `router` (`POST /api/sample-sets/{sample_set_id}/sincronizar-fedex`) -> `service` (`ExportacionCoreaService.sincronizar_estado_fedex`) -> `clients` (`FedexClient.consultar_retiro`) -> `repo` (`SampleSetRepo`)
+**Action**: Cuando llega la fecha programada o el administrativo consulta el estado del envío:
 1. Bloquea la fila del `SampleSet` (`SELECT ... FOR UPDATE`).
-2. Verifica que `sample_set.estado == EstadoSampleSet.CERRADO` y valida el `pedido_id` / firma del webhook.
-3. Cambia `sample_set.estado = EstadoSampleSet.EN_VIAJE_COREA` en la tabla `sample_sets` y registra en `registro_modificaciones` (`entidad_tipo = 'sample_set'`, `accion = 'cambio_estado'`, `usuario_id = None`, `origen = 'webhook_fedex'`, `cambios = {"estado": {"anterior": "cerrado", "nuevo": "en_viaje_a_corea"}}`).
-4. Cambia el estado de **todos** los `Estudio`s cuyas muestras integran ese `SampleSet` de `EstadoEstudio.EN_ESPERA_RETIRO` a `EstadoEstudio.EN_VIAJE_COREA` y registra cada transición en `registro_modificaciones` (`entidad_tipo = 'estudio'`, `accion = 'cambio_estado'`, `origen = 'webhook_fedex'`). *(Si posteriormente una muestra arribara a Corea con baja calidad, solo ese `Estudio` retrocederá a `REMUESTREO_REQUERIDO` en el Escenario 10 sin alterar este `SampleSet` histórico).*
-**Timeout**: 5s
-**Input**:
-```json
-{
-  "sample_set_id": 12,
-  "pedido_id": "FDX-2026-0012",
-  "retirado_en": "2026-10-29T14:00:00"
-}
-```
-**Output on SUCCESS**: `{ sample_set_id: 12, estado_sample_set: "en_viaje_a_corea", estudios_actualizados_ids: [31, 32, 33, 34, 35, 36, 37, 38, 39, 42] }` -> FIN DEL WORKFLOW (continúa en Escenario 15 cuando llegan los `Datos crudos` desde Corea).
+2. Si `sample_set.estado == EstadoSampleSet.EN_VIAJE_COREA`, responde HTTP `200 OK` idempotente (`transicion_realizada: false`, `retiro_fedex_estado: "RETIRADO"`).
+3. Verifica que `sample_set.estado == EstadoSampleSet.CERRADO` y que exista `sample_set.retiro_fedex_pedido_id` (`409 RETIRO_FEDEX_NO_PROGRAMADO` en caso contrario).
+4. Invoca `FedexClient.consultar_retiro(sample_set.retiro_fedex_pedido_id)` (`GET {FEDEX_URL}/retiros/{uuid}`).
+5. Si FedEx informa `"estado": "PROGRAMADO"`, conserva el lote en `cerrado` (estudios en `En espera de retiro`) y retorna HTTP `200 OK` (`transicion_realizada: false`, `retiro_fedex_estado: "PROGRAMADO"`).
+6. Si FedEx informa `"estado": "RETIRADO"`:
+   - Cambia `sample_set.estado = EstadoSampleSet.EN_VIAJE_COREA` en `sample_sets` y registra en `registro_modificaciones` (`entidad_tipo = 'sample_set'`, `accion = 'cambio_estado'`, `cambios = {"estado": {"anterior": "cerrado", "nuevo": "en_viaje_a_corea"}}`).
+   - Cambia el estado de **todos** los `Estudio`s cuyas muestras integran ese `SampleSet` de `EstadoEstudio.EN_ESPERA_RETIRO` a `EstadoEstudio.EN_VIAJE_COREA` y registra cada transición en `registro_modificaciones` (`entidad_tipo = 'estudio'`, `accion = 'cambio_estado'`). *(Si posteriormente una muestra arribara a Corea con baja calidad, solo ese `Estudio` retrocederá a `REMUESTREO_REQUERIDO` en el Escenario 10 sin alterar este `SampleSet` histórico).*
+**Timeout**: 15s
+**Input**: `POST /api/sample-sets/{sample_set_id}/sincronizar-fedex` (sin body requerido)
+**Output on SUCCESS**: `{ ok: true, sample_set: {...}, retiro_fedex_estado: "RETIRADO", transicion_realizada: true, estudios_actualizados_ids: [31, ...] }` -> FIN DEL WORKFLOW (continúa en Escenario 15 cuando llegan los `Datos crudos` desde Corea).
 **Output on FAILURE**:
-  - `FAILURE(unauthorized)`: Firma o `pedido_id` no coincide con `sample_set.retiro_fedex_pedido_id` -> retornar HTTP `401 Unauthorized`.
-  - `FAILURE(idempotent_already_in_transit)`: Si `sample_set.estado == EstadoSampleSet.EN_VIAJE_COREA` (reintento del webhook de `FedEx`), responder HTTP `200 OK` idempotente sin volver a mutar datos.
-  - `FAILURE(invalid_state)`: `sample_set.estado == EstadoSampleSet.ABIERTO` -> retornar HTTP `409 Conflict`.
+  - `FAILURE(forbidden)`: Usuario no tiene `Rol.ADMINISTRATIVO` -> retornar HTTP `403 Forbidden`.
+  - `FAILURE(not_found)`: SampleSet inexistente (`404 SAMPLE_SET_NO_ENCONTRADO`) o UUID no registrado en FedEx (`404 FEDEX_RETIRO_NO_ENCONTRADO`).
+  - `FAILURE(invalid_state)`: `sample_set.estado == EstadoSampleSet.ABIERTO` o `retiro_fedex_pedido_id is None` -> retornar HTTP `409 Conflict` (`RETIRO_FEDEX_NO_PROGRAMADO`).
+  - `FAILURE(external_api_error)`: Error de conexión o 5xx de FedEx -> retornar HTTP `502 Bad Gateway` (`retryable: true`).
   - `FAILURE(database_error)`: Error en base de datos -> `ABORT_CLEANUP` (`session.rollback()`) y retornar HTTP `500 Internal Server Error` (`retryable: true`).
 
 **Observable states during this step**:
@@ -181,8 +180,8 @@
   - Operator (`Administrativo`) sees: `SampleSet #12` y todos sus estudios en estado `En viaje a Corea`.
   - Database:
     - Tabla `sample_sets`: `estado = 'en_viaje_a_corea'`.
-    - Tabla `estudios`: `estado = 'En viaje a Corea'` para los 10 estudios del lote.
-  - Logs: `[logistica_service] sample_set_en_viaje_a_corea sample_set_id=12 pedido_id="FDX-2026-0012"`
+    - Tabla `estudios`: `estado = 'En viaje a Corea'` para todos los estudios del lote.
+  - Logs: `[fedex_client] sample_set_en_viaje_a_corea sample_set_id=12 pedido_id="..."`
 
 ---
 
@@ -205,7 +204,7 @@ SampleSet (EstadoSampleSet):
   -- (STEP 1: generación automática de CSV) ------------------> [cerrado] (csv_path != NULL)
   -- (STEP 2: respuesta PDF de API del Ministerio de Salud) --> [cerrado] (autorizacion_ministerio_pdf_path != NULL)
   -- (STEP 3: Administrativo programa retiro con FedEx) ------> [cerrado] (retiro_fedex_pedido_id != NULL)
-  -- (STEP 4: Callback de FedEx en el horario de retiro) -----> [en_viaje_a_corea]
+  -- (STEP 4: FedEx informa estado RETIRADO vía GET) --------> [en_viaje_a_corea]
 
 Estudio (EstadoEstudio):
 [En espera de retiro]
@@ -257,12 +256,15 @@ Estudio (EstadoEstudio):
 ```json
 {
   "ok": true,
-  "sample_set_id": 12,
-  "retiro_fedex_pedido_id": "FDX-2026-0012",
-  "retiro_fedex_fecha": "2026-10-29T14:00:00",
-  "retiro_fedex_lugar": "Laboratorio Central - Calle 50 Nro 1200, La Plata",
-  "retiro_fedex_url": "https://ttps-e.local/api/webhooks/fedex/sample-sets/12/retirado",
-  "estado_sample_set": "cerrado"
+  "sample_set": {
+    "id": 12,
+    "estado": "cerrado",
+    "retiro_fedex_pedido_id": "f274b15b-c227-4211-a554-4f367bb4e1ae",
+    "retiro_fedex_fecha": "2026-10-29T14:00:00",
+    "retiro_fedex_lugar": "Laboratorio Central - Calle 50 Nro 1200, La Plata",
+    "retiro_fedex_url": "https://blcecvxqrkvotawkunxk.supabase.co/functions/v1/fedex/retiros/f274b15b-c227-4211-a554-4f367bb4e1ae",
+    "habilitado_fedex": false
+  }
 }
 ```
 **Failure response** (`400` / `403` / `409` / `502`):
@@ -274,74 +276,67 @@ Estudio (EstadoEstudio):
   "retryable": false
 }
 ```
-**Timeout**: 10s
+**Timeout**: 15s
 **ON FAILURE**: Rollback transaccional; no se persisten campos `retiro_fedex_*`.
 
 ---
 
 ### 3. `Backend (service)` -> `API de FedEx (clients)`
-**Endpoint**: `POST {FEDEX_API_URL}/retiros`
+**Endpoint**: `POST {FEDEX_URL}/retiros` (Basic Auth)
 **Payload**:
 ```json
 {
-  "referencia_externa": "SAMPLE-SET-12",
-  "fecha_hora_retiro": "2026-10-29T14:00:00",
-  "direccion_retiro": "Laboratorio Central - Calle 50 Nro 1200, La Plata",
-  "callback_url": "https://ttps-e.local/api/webhooks/fedex/sample-sets/12/retirado"
+  "lugar": "Laboratorio Central - Calle 50 Nro 1200, La Plata",
+  "fecha_programada": "2026-10-29T14:00:00"
 }
 ```
 **Success response** (`201 Created`):
 ```json
 {
-  "ok": true,
-  "pedido_id": "FDX-2026-0012",
-  "estado": "PROGRAMADO"
+  "mensaje": "Retiro programado correctamente",
+  "retiro": {
+    "id": "f274b15b-c227-4211-a554-4f367bb4e1ae",
+    "lugar": "Laboratorio Central - Calle 50 Nro 1200, La Plata",
+    "fecha_programada": "2026-10-29T14:00:00-03:00",
+    "url_seguimiento": "https://blcecvxqrkvotawkunxk.supabase.co/functions/v1/fedex/retiros/f274b15b-c227-4211-a554-4f367bb4e1ae"
+  }
 }
 ```
 **Failure response**:
 ```json
 {
-  "ok": false,
-  "error": "Servicio de programación FedEx no disponible",
-  "code": "FEDEX_UNAVAILABLE",
-  "retryable": true
+  "error": "Servicio de programación FedEx no disponible"
 }
 ```
-**Timeout**: 8s
+**Timeout**: 15s
 **ON FAILURE**: Reintentar 2 veces con backoff de 1s; si persiste, abortar la operación del `Administrativo` con HTTP `502`.
 
 ---
 
-### 4. `API de FedEx` -> `Backend (router -> service)` (Webhook de confirmación de retiro)
-**Endpoint**: `POST /api/webhooks/fedex/sample-sets/{sample_set_id}/retirado`
-**Payload**:
-```json
-{
-  "pedido_id": "FDX-2026-0012",
-  "retirado_en": "2026-10-29T14:00:00"
-}
-```
+### 4. `Backend (router -> service)` -> `API de FedEx` (Sincronización de seguimiento)
+**Endpoint interno**: `POST /api/sample-sets/{sample_set_id}/sincronizar-fedex`
+**Consulta externa**: `GET {FEDEX_URL}/retiros/{uuid}` (público, sin Basic Auth)
 **Success response** (`200 OK`):
 ```json
 {
   "ok": true,
-  "sample_set_id": 12,
-  "estado_sample_set": "en_viaje_a_corea",
-  "estado_estudios": "En viaje a Corea",
-  "cantidad_estudios_actualizados": 10
+  "sample_set": { "id": 12, "estado": "en_viaje_a_corea" },
+  "retiro_fedex_estado": "RETIRADO",
+  "transicion_realizada": true,
+  "estudios_actualizados_ids": [31, 32, 33, 34, 35, 36, 37, 38, 39, 42]
 }
 ```
-**Failure response** (`401` / `404` / `409` / `500`):
+**Failure response** (`403` / `404` / `409` / `502` / `500`):
 ```json
 {
   "ok": false,
-  "error": "El pedido_id no coincide con el retiro programado para este sample-set.",
-  "code": "PEDIDO_FEDEX_INVALIDO",
+  "error": "El sample-set #12 aun no tiene un retiro programado con FedEx.",
+  "code": "RETIRO_FEDEX_NO_PROGRAMADO",
   "retryable": false
 }
 ```
-**Timeout**: 5s
-**ON FAILURE**: Rollback transaccional; si es error 5xx, `FedEx` reintenta el callback.
+**Timeout**: 15s
+**ON FAILURE**: Rollback transaccional; si falla la red o `5xx` de FedEx, mantiene el estado actual y permite reintentar.
 
 ---
 
