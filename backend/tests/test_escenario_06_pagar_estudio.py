@@ -49,6 +49,7 @@ from src.core.models import (
 from src.core.services.economia_service import EconomiaService
 from src.core.services.excepciones import ErrorDominio
 from src.core.services.seguridad import SCOPE_ACCESO_COMPLETO, emitir_token
+from src.core.services.turno_service import TurnoService
 
 INIT_POINT = "https://www.mercadopago.com.ar/checkout/v1/redirect?pref_id=pref-1"
 CODIGO_CUPON = "53399388"
@@ -736,3 +737,25 @@ def test_sec02_codigo_cupon_injection(app, client, session, datos_pago, crear_cu
     assert resp.status_code == 422
     assert resp.get_json()["code"] == "CUPON_INVALIDO_O_VENCIDO"
     assert _contar(session, Pago) == 0
+
+# ---------------------------------------------------------------------------
+# Integracion con Sacar turno (Esc. 07): solo un pago confirmado habilita
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    ("estado", "habilitado"),
+    [
+        (EstadoPago.PENDIENTE, False),   # checkout abandonado
+        (EstadoPago.RECHAZADO, False),   # MercadoPago rechazo la cuota 1
+        (EstadoPago.PARCIAL, True),      # cuota 1 pagada (ADR-001)
+        (EstadoPago.PAGADO, True),
+    ],
+)
+def test_tc14_solo_pago_confirmado_habilita_turno(session, datos_pago, estado, habilitado):
+    est = datos_pago["est_500"]
+    cuota_1 = EstadoCuota.PAGADA if habilitado else EstadoCuota.PENDIENTE
+    _crear_pago(session, est, estado=estado, estados_cuotas=[cuota_1])
+
+    session.expire_all()
+    estudio = session.get(Estudio, est.id)
+    assert TurnoService.estudio_admite_nuevo_turno(estudio) is habilitado

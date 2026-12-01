@@ -9,6 +9,7 @@ from src.core.models import (
     CanalAviso,
     CentroExtraccion,
     EstadoEstudio,
+    EstadoPago,
     Estudio,
     Medico,
     MotivoDescarte,
@@ -273,6 +274,7 @@ def test_cancelar_turno_estudio_pago_particular_vuelve_a_creado(
     pago = Pago(
         presupuesto_id=presupuesto.id,
         tipo=TipoPago.PARTICULAR,
+        estado=EstadoPago.PAGADO,
         monto_usd=Decimal("950.00"),
         anulado=False,
     )

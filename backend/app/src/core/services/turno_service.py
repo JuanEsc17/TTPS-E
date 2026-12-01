@@ -8,7 +8,7 @@ from typing import Any
 from flask import current_app, has_app_context
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from src.clients import ClienteError, EmailClient
-from src.core.models.enums import CanalAviso, EstadoEstudio, ResultadoAutorizacion
+from src.core.models.enums import CanalAviso, EstadoEstudio, EstadoPago, ResultadoAutorizacion
 from src.core.models.estudios import Estudio
 from src.core.models.reglas import MAX_AUSENCIAS, MAX_MESES_ANTICIPACION_TURNO
 from src.core.models.turnos import CentroExtraccion
@@ -61,7 +61,10 @@ class TurnoService:
         if estudio.estado == EstadoEstudio.AUTORIZADO:
             return True
         if estudio.estado == EstadoEstudio.CREADO and estudio.presupuesto:
-            return any(not p.anulado for p in estudio.presupuesto.pagos)
+            return any(
+                not p.anulado and p.estado in (EstadoPago.PAGADO, EstadoPago.PARCIAL)
+                for p in estudio.presupuesto.pagos
+            )
         return (
             estudio.estado == EstadoEstudio.REMUESTREO_REQUERIDO
             or (estudio.estado == EstadoEstudio.TURNO_SACADO and estudio.ausencias < MAX_AUSENCIAS)

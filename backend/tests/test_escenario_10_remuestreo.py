@@ -14,6 +14,7 @@ from src.core.models import (
     CentroExtraccion,
     EntidadAuditable,
     EstadoEstudio,
+    EstadoPago,
     EstadoSampleSet,
     Estudio,
     Medico,
@@ -182,6 +183,7 @@ def datos_remuestreo(session):
     pago = Pago(
         presupuesto_id=presupuesto.id,
         tipo=TipoPago.PARTICULAR,
+        estado=EstadoPago.PAGADO,
         monto_usd=Decimal("500.00"),
         anulado=False,
     )
