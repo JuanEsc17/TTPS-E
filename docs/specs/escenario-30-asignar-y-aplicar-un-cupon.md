@@ -1,225 +1,228 @@
 # WORKFLOW: Escenario 30 – Asignar y aplicar un cupón
-**Versión**: 1.2
-**Fecha**: 2026-11-24
+**Versión**: 2.0
+**Fecha**: 2026-12-01
 **Autor**: Workflow Architect
 **Estado**: Approved
 **Implementa**: `.ai/3-Escenarios.md#Escenario-30`
+**Frontera con el Escenario 06**: la **aplicación** del `Cupón` al pagar (validar vigencia, descontar antes de prorratear, consumirlo al confirmarse la cuota #1) está especificada e implementada en el [Escenario 06](./escenario-06-pagar-un-estudio-particular.md) (STEP 2 y STEP 4). Este escenario especifica la **asignación** del `Cupón` (`Gerente médico` -> `Médico` -> `Paciente`) y las consultas que necesitan los tres actores. Misma partición que el [ADR-005](../ADRs/ADR-005-frontera-mercadopago-escenarios-06-38.md) entre el 06 y el 38.
 
-### Símbolos LEL utilizados
+---
 
-| Categoría LEL | Símbolo LEL | Correspondencia en Modelo / Sistema (`app/src/core/models/`) |
-|---|---|---|
-| **Sujetos** | **Gerente médico** | `Usuario` (`rol = Rol.GERENTE_MEDICO`) + `Medico` (`Cupon.gerente_id`) |
-| **Sujetos** | **Médico** | `Usuario` (`rol = Rol.MEDICO` o `Rol.GERENTE_MEDICO`) + `Medico` (`Cupon.medico_id`, médico tratante) |
-| **Sujetos** | **Paciente** | `Usuario` (`rol = Rol.PACIENTE`) + `Paciente` (`Cupon.paciente_id`, `Estudio.paciente_id`) |
-| **Objetos** | **Cupón** | Modelo `Cupon` (tabla `cupones`) |
-| **Objetos** | **Presupuesto** | Modelo `Presupuesto` (tabla `presupuestos`), `Pago` (`pagos`) y `Cuota` (`cuotas`) |
-| **Objetos** | **Estudio** | Modelo `Estudio` (tabla `estudios`) |
-| **Objetos** | **Obra social** | Modelo `ObraSocial` (tabla `obras_sociales`: `porcentaje_cobertura`) |
-| **Objetos** | **API de cupones** | Cliente HTTP externo (`app/src/clients/cupones_client.py`): `asignar_cupon_a_medico`, `asignar_cupon_a_paciente` y `canjear_cupon` (este último valida vigencia y uso, y vence el cupón) |
-| **Objetos** | **API de MercadoPago** | Pasarela externa (`mercadopago_client.py`) cuando el pago particular se abona en un pago o en cuotas |
-| **Verbos** | **Pagar presupuesto** | Acción del **paciente** que abona el **presupuesto** aplicando el **cupón** y habilita **sacar turno** |
-| **Estados** | **Creado**, **Autorizado** | `EstadoEstudio.CREADO` (pago particular) o `EstadoEstudio.AUTORIZADO` (copago remanente con **obra social**) |
+## Símbolos LEL utilizados
+
+| Categoría LEL | Símbolos utilizados |
+|---|---|
+| **Sujetos** | `Gerente médico`, `Médico`, `Paciente` |
+| **Objetos** | `Cupón`, `API de cupones`, `Aviso`, `Estudio` *(vínculo médico-paciente)* |
+| **Verbos** | `Pagar presupuesto` *(Escenario 06, donde se aplica el cupón)* |
+| **Estados** | *(No modifica `EstadoEstudio`.)* |
 
 ---
 
 ## Overview
 
-- **Objetivo:** Entregar un **cupón** a un **paciente** y que este lo utilice al pagar el **presupuesto** de su **estudio**, acumulando el descuento con la cobertura de su **obra social** si corresponde.
-- **Contexto:** Existe un **cupón** creado (Escenario 29) y un **paciente** con un **estudio** que cuenta con **presupuesto** emitido pendiente de pago.
-- **Recursos:** **Cupón** (`cupones`), **paciente** (`pacientes`), **presupuesto** (`presupuestos`), **pago** (`pagos`), **obra social** (`obras_sociales`), **API de cupones**.
-- **Episodios:**
-  1. El **médico** asigna el **cupón** al **paciente** (habiendo sido previamente asignado el cupón al **médico** por el **gerente médico**).
-  2. El **paciente** aplica el **cupón** (mediante código numérico o archivo PDF/QR) al pagar el **presupuesto**.
-  3. El sistema verifica que el **cupón** pertenezca al **paciente**, no esté usado y no haya vencido (`vigente_hasta`).
-  4. El sistema aplica el descuento, que se acumula con la cobertura de la **obra social**, y registra financieramente el pago en la tabla `pagos`.
-  5. Cuando **MercadoPago** confirma el pago (`approved`), el sistema canjea el **cupón** en la **API de cupones** para que venza y marca `cupones.usado = True`.
+- **Objetivo**: Que el `Gerente médico` entregue un `Cupón` a un `Médico`, que el `Médico` lo entregue a uno de sus `Pacientes`, y que el `Paciente` pueda verlo para aplicarlo al pagar su `Estudio` (Escenario 06).
+- **Contexto**: Existe un `Cupón` creado por el `Gerente médico` (Escenario 29) en la tabla `cupones` y en la `API de cupones`. Según la entrevista (`.ai/1-Entrevista.md`, líneas 362-366): *"Hay un gerente médico que puede asignar a los médicos directamente los cupones […] Y después el médico se los va a asignar al paciente que quiera asignárselo. Tiene una cantidad limitada"*.
+- **Recursos**: `cupones`, `medicos`, `pacientes`, `estudios`, `avisos`, `API de cupones` (`asignar_cupon_a_medico`, `asignar_cupon_a_paciente`).
+- **Episodios** (`.ai/3-Escenarios.md#Escenario-30`):
+  1. El `Médico` asigna el `Cupón` al `Paciente` (previamente el `Gerente médico` lo asignó al `Médico`). *(Este escenario.)*
+  2. El `Paciente` aplica el `Cupón` al iniciar el pago. *(Escenario 06, STEP 2.)*
+  3. El sistema consulta a la `API de cupones` si está vigente. *(Escenario 06, STEP 2.)*
+  4. El sistema aplica el descuento antes de generar las cuotas. *(Escenario 06, STEP 2.)*
+  5. Al confirmarse el pago, el sistema avisa a la `API de cupones` para que venza. *(Escenario 06, STEP 4.)*
 
-**Resumen del flujo:** El escenario tiene dos etapas sobre `Cupon`:
-1. **Asignación (`STEP 1`):** El **gerente médico** asigna un **cupón** disponible a un **médico** (`PATCH /api/v1/cupones/{cupon_id}/asignar-medico`). Después, el **médico** lo asigna a su **paciente** (`PATCH /api/v1/cupones/{cupon_id}/asignar-paciente`). En los dos casos primero se llama a la **API de cupones** y después se actualiza la base local.
-2. **Aplicación en el pago (`STEP 2` a `STEP 5`, integrado con Escenario 06):** El **paciente** inicia el pago (`POST /api/v1/estudios/{estudio_id}/pagos` con `codigo_cupon` y `cantidad_cuotas >= 1`). El servicio bloquea el **cupón** (`FOR UPDATE`) y verifica que sea del **paciente**, que no esté usado y que no haya vencido. Calcula el monto neto acumulando la cobertura de la **obra social** y el descuento del **cupón** (con tope en el 100% del presupuesto) **antes de dividir en cuotas**, y crea el `Pago` (`PENDIENTE`) con su preferencia de **MercadoPago**. **El cupón no se consume todavía.** Recién cuando llega el webhook `approved` se invoca `POST /canjear_cupon` y se marca `usado = True`, `usado_en = now()`. Así un checkout abandonado no quema el cupón (ADR-001).
+### Recorrido del `Cupón` (`API_Cupones.md`)
+
+| Estado en la `API de cupones` | Estado local derivado (`cupones`) | Se llega por |
+|---|---|---|
+| `disponible` | `medico_id IS NULL`, `paciente_id IS NULL`, `usado = False` | Escenario 29 |
+| `medico` | `medico_id` informado, `paciente_id IS NULL` | Flujo A (este escenario) |
+| `paciente` | `paciente_id` informado, `usado = False` | Flujo B (este escenario) |
+| `usado` | `usado = True` | Escenario 06, STEP 4 |
+| *(vencido)* | `vigente_hasta < now()` y `usado = False` | Paso del tiempo (30 días, `API_Cupones.md`) |
+
 ---
 
 ## Actors
 
 | Actor | Rol en este workflow |
 |---|---|
-| **Gerente médico** (Sujeto LEL) | Asigna un **cupón** creado a un **médico** tratante (si no fue asignado durante el Escenario 29). |
-| **Médico** (Sujeto LEL) | Asigna uno de sus **cupones** disponibles a un **paciente** que atiende. |
-| **Paciente** (Sujeto LEL) | Aplica el **cupón** (código o QR) en el momento de **pagar presupuesto**. |
-| **Router HTTP** (`app/src/web/api/cupones.py` / `app/src/web/api/pagos.py`) | Valida sesión, rol (`GERENTE_MEDICO`, `MEDICO`, `PACIENTE`) y estructura de los payloads. |
-| **Servicio de Cupones y Pagos** (`app/src/core/services/cupon_service.py` / `economia_service.py`) | Reglas de asignación, cálculo del descuento acumulado, coordinación con la **API de cupones** y **MercadoPago**, atomicidad. |
-| **Cliente API de Cupones** (`app/src/clients/cupones_client.py`) | `POST /asignar_cupon_a_medico`, `POST /asignar_cupon_a_paciente`, `POST /canjear_cupon` (header `X-API-Key`). |
-| **Repositorio** (`app/src/core/repos/cupon_repo.py` / `economia_repo.py`) | Lee y actualiza `cupones`, `presupuestos`, `pagos`, `cuotas`, `estudios` y `obras_sociales` con bloqueo `FOR UPDATE`. |
-| **PostgreSQL** (`db`) | Garantiza integridad referencial y aislamiento transaccional. |
+| `Gerente médico` | Sujeto LEL. Asigna uno de sus cupones `disponible` a un `Médico`. |
+| `Médico` | Sujeto LEL. Asigna uno de sus cupones a un `Paciente` que atiende. Un `Gerente médico` también es `Médico` (`Medico` con `Rol.GERENTE_MEDICO`) y puede asignar a sus pacientes. |
+| `Paciente` | Sujeto LEL. Recibe el `Aviso` y consulta sus cupones para aplicarlos al pagar (Escenario 06). |
+| `router` (`cupones_bp`, `pacientes_bp`) | Capa HTTP Flask. |
+| `service` (`cupon_service`) | Reglas de asignación, vínculo médico-paciente, coordinación con la `API de cupones` y atomicidad. |
+| `repo` (`cupon_repo`) | Acceso a `cupones`, `medicos`, `pacientes`, `estudios`, `avisos`. Lectura con `SELECT ... FOR UPDATE` sobre el `Cupón` al asignar. |
+| `clients` (`cupones_client`) | `asignar_cupon_a_medico`, `asignar_cupon_a_paciente`. |
 
 ---
 
 ## Prerequisites
 
-- **Sesión y Rol:**
-  - Para asignar a un **médico**: sesión activa con `Rol.GERENTE_MEDICO`.
-  - Para asignar a un **paciente**: sesión activa con `Rol.MEDICO` (o `Rol.GERENTE_MEDICO` actuando como médico tratante).
-  - Para aplicar el **cupón** al pagar: sesión activa con `Rol.PACIENTE` (`Usuario.debe_cambiar_password == False`).
-- **Datos existentes en `app/src/core/models/`:**
-  - Existe una fila en `cupones` con `usado == False`.
-  - Existe una fila en `pacientes` vinculada al **médico** tratante (`pacientes.medico_id == medicos.id` o un `Estudio` de ese paciente con `estudios.medico_id == medicos.id`).
-  - Existe un `Estudio` del **paciente** con un `Presupuesto` emitido en la tabla `presupuestos` (`presupuestos.estudio_id == estudios.id`) que aún no posee un `Pago` activo (`pagos.anulado == False`).
-- **Estado previo del `Estudio`:**
-  - `Estudio.estado == EstadoEstudio.CREADO` (para pago particular) o `Estudio.estado == EstadoEstudio.AUTORIZADO` (cuando existe cobertura parcial de **obra social** y el paciente abona el copago aplicando el **cupón**).
+- Flujo A: sesión activa con `Rol.GERENTE_MEDICO` y perfil `Medico` (con `matricula`).
+- Flujo B: sesión activa con `Rol.MEDICO` o `Rol.GERENTE_MEDICO` y perfil `Medico`.
+- Consultas: `Rol.GERENTE_MEDICO`/`Rol.MEDICO` (`GET /cupones`) o `Rol.PACIENTE` (`GET /pacientes/mi-perfil/cupones`).
+- **Identificadores enviados a la `API de cupones`** (la API guarda strings y no los verifica, `API_Cupones.md`): gerente y médico = `Medico.matricula` (como el Escenario 29); paciente = `str(Paciente.id)` (como el canje del Escenario 06). Deben ser los mismos en los tres escenarios o el canje del 06 falla.
 
 ---
 
 ## Trigger
 
-1. **Asignación:** El **gerente médico** asigna el **cupón** a un **médico** (`PATCH /api/v1/cupones/{cupon_id}/asignar-medico`). El **médico** lo asigna a un **paciente** (`PATCH /api/v1/cupones/{cupon_id}/asignar-paciente`).
-2. **Aplicación al pagar:** El **paciente** envía `POST /api/v1/estudios/{estudio_id}/pagos` con `codigo_cupon` y `cantidad_cuotas`. La confirmación llega por `POST /api/v1/webhooks/mercadopago`.
+1. **Flujo A**: `POST /api/v1/cupones/{cupon_id}/asignar-medico`, body `{"medico_id": <int>}`.
+2. **Flujo B**: `POST /api/v1/cupones/{cupon_id}/asignar-paciente`, body `{"paciente_id": <int>}`.
+3. **Consultas**: `GET /api/v1/cupones` y `GET /api/v1/pacientes/mi-perfil/cupones`.
 
 ---
 
 ## Workflow Tree
 
-### STEP 1: Asignación del cupón al médico y del médico al paciente
-**Actor**: **Gerente médico** / **Médico** -> Router (`cupones.py`) -> `cupon_service` -> `cupones_client` + `cupon_repo`
-
-**1A – Gerente médico asigna a médico** (`PATCH /api/v1/cupones/{cupon_id}/asignar-medico`, body `{ "medico_id": 12 }`):
-  1. Verifica que `cupon.gerente_id == gerente.id`, `cupon.medico_id IS NULL`, `cupon.usado == False` y que exista el `medico_id`.
-  2. Llama a `cupones_client.asignar_cupon_a_medico(gerente_id=str(gerente.id), medico_id=str(medico.id), codigo=cupon.codigo)`.
-  3. Actualiza `cupones.medico_id` y hace `COMMIT`.
-
-**1B – Médico asigna a paciente** (`PATCH /api/v1/cupones/{cupon_id}/asignar-paciente`, body `{ "paciente_id": 45 }`):
-  1. Verifica que `cupon.medico_id == medico_actual.id`, `cupon.paciente_id IS NULL`, `cupon.usado == False` y `cupon.vigente_hasta > now()`. También verifica que el **paciente** esté vinculado al **médico** y que **no tenga otro cupón** registrado (regla de la API: un cupón por paciente por grupo, aunque esté usado).
-  2. Llama a `cupones_client.asignar_cupon_a_paciente(medico_id=str(medico.id), paciente_id=str(paciente.id), codigo=cupon.codigo)`.
-  3. Actualiza `cupones.paciente_id`, crea un `Aviso` (`CanalAviso.APP`) para el **paciente** y hace `COMMIT`.
-
-**Timeout**: `15s` (llamada externa). Sin reintentos automáticos.
-**Output on SUCCESS**: `200 OK` con el cupón actualizado.
-**Output on FAILURE**:
-  - `FAILURE(forbidden)`: Gerente que no emitió el cupón, o médico que no es su titular -> `403` (`CUPON_NO_PERTENECE_AL_MEDICO`). Paciente no atendido por el médico -> `403` (`PACIENTE_NO_VINCULADO`).
-  - `FAILURE(not_found)`: `cupon_id`, `medico_id` o `paciente_id` inexistentes -> `404` (`CUPON_NO_ENCONTRADO` / `MEDICO_NO_ENCONTRADO` / `PACIENTE_NO_ENCONTRADO`).
-  - `FAILURE(invalid_state)`: Cupón usado, ya asignado o vencido -> `409` (`CUPON_YA_ASIGNADO_O_USADO`). Paciente con cupón previo (local o `409` de la API) -> `409` (`PACIENTE_YA_TIENE_CUPON`).
-  - `FAILURE(external)`: API con timeout o conexión fallida -> `503`; API con 5xx -> `502` (`CUPONES_API_NO_DISPONIBLE`, retryable). API con 400/404 -> `502` (`CUPONES_API_RECHAZO`).
-  - `FAILURE(database_error)` después de que la API aceptó la asignación -> `rollback`, log `CRITICAL CUPON_DESYNC_ALERT` y `500` (`DB_ERROR`).
----
-
-### STEP 2: Inicio de pago del presupuesto y bloqueo local del cupón
-**Actor**: **Paciente** -> Router (`pagos.py`) -> Servicio (`pago_service.py`) -> Repositorio (`economia_repo.py`)
-**Action**: El **paciente** solicita pagar el **presupuesto** de su `estudio_id` indicando `codigo_cupon`. El repositorio verifica que el `Estudio` pertenezca al **paciente**, que esté en `EstadoEstudio.CREADO` (o `EstadoEstudio.AUTORIZADO`), que exista `Presupuesto` emitido sin un `Pago` activo (`anulado == False`), y obtiene el `Cupon` por `codigo` con `SELECT ... FOR UPDATE NOWAIT` verificando que `cupon.paciente_id == paciente.id` y `cupon.usado == False`.
+### STEP A1: Validación de la asignación a médico
+**Actor**: `router` -> `service` (`cupon_service.asignar_cupon_a_medico`) -> `repo`
+**Action** (en este orden):
+1. Rol `GERENTE_MEDICO` (decorador). Perfil `Medico` del gerente.
+2. `medico_id` es entero positivo (sin `bool`).
+3. Carga el `Cupón` con `FOR UPDATE`. Debe existir y `cupon.gerente_id == gerente.id`.
+4. El `Cupón` debe estar `disponible`: `medico_id IS NULL`, `paciente_id IS NULL`, `usado = False` y `vigente_hasta` no vencido.
+5. El `Medico` destino debe existir.
 **Timeout**: `2s`
-**Input**:
-```json
-{
-  "estudio_id": 88,
-  "paciente_autenticado_id": 45,
-  "codigo_cupon": "EXOMA-2026-88412",
-  "cantidad_cuotas": 3 
-}
-```
-**Output on SUCCESS**: `{ estudio: Estudio, presupuesto: Presupuesto, cupon: Cupon }` -> GO TO STEP 3
+**Output on SUCCESS**: `Cupón`, `gerente`, `medico` -> `GO TO STEP A2`
 **Output on FAILURE**:
-  - `FAILURE(forbidden)`: El `Estudio` no pertenece al **paciente** autenticado, o el `Cupon` está asignado a otro `paciente_id` -> retornar `403 Forbidden` (`CUPON_AJENO` o `ESTUDIO_AJENO`).
-  - `FAILURE(invalid_state)`:
-    - El `Estudio` no tiene `Presupuesto` emitido -> retornar `409 Conflict` (`PRESUPUESTO_NO_EMITIDO`).
-    - Ya existe un `Pago` con `anulado == False` para ese `Presupuesto` -> retornar `409 Conflict` (`PRESUPUESTO_YA_PAGADO`).
-    - El `Cupon` tiene `usado == True` -> retornar `409 Conflict` (`CUPON_YA_UTILIZADO`).
-  - `FAILURE(conflict)`: Otra transacción concurrente está intentando usar el mismo `Cupon` o pagar el mismo `Presupuesto` (`LockNotAvailable`) -> retornar `409 Conflict` (`OPERACION_EN_CURSO`, `retryable=True`).
-  - `FAILURE(validation_error)`: `codigo_cupon` no existe en la tabla `cupones` -> retornar `404 Not Found` (`CUPON_NO_ENCONTRADO`).
+  - `FAILURE(unauthenticated)` -> `401`.
+  - `FAILURE(forbidden_role)`: rol distinto de `GERENTE_MEDICO` -> `403 FORBIDDEN_ROLE`.
+  - `FAILURE(validation_error)`: `medico_id` faltante o no entero -> `422 MEDICO_ID_INVALIDO`.
+  - `FAILURE(not_found)`: cupón inexistente -> `404 CUPON_NO_ENCONTRADO`; médico inexistente -> `404 MEDICO_NO_ENCONTRADO`.
+  - `FAILURE(forbidden)`: el cupón es de otro gerente -> `403 CUPON_NO_PERTENECE_AL_GERENTE`.
+  - `FAILURE(conflict)`: ya asignado, usado o vencido -> `409 CUPON_NO_DISPONIBLE`.
+  - Ninguna de estas fallas llama a la `API de cupones`.
 
-**Observable states during this step**:
-  - Customer/Actor (**Paciente**) sees: Botón de pago deshabilitado con estado "Validando cupón y procesando pago...".
-  - Operator sees: Transacción iniciada sobre `cupones` y `presupuestos`.
-  - Database: Lectura con bloqueo de fila sobre `cupones`; sin escrituras aún.
-  - Logs: `[pago_service] step=2_validacion_previa estudio_id=88 cupon_codigo=EXOMA-2026-88412`
+**Observable states**: Gerente ve `"Asignando cupón…"`. Database: lectura `FOR UPDATE` sobre `cupones`. Logs: `[cupon_service] step=A1_validacion cupon_id=<id> medico_id=<mid>`.
 
----
-
-### STEP 3: Validación de vigencia del cupón (sin consumirlo)
-**Actor**: Servicio (`economia_service.py`)
-**Action**: Verifica `cupon.vigente_hasta > now()`. **No llama a `canjear_cupon` todavía**, porque eso vence el cupón y el pago todavía no está confirmado. La **API de cupones** no tiene un endpoint de consulta por código. La validación definitiva la hace `canjear_cupon` en `STEP 5`.
-**Output on SUCCESS**: `{ cupon, descuento_porcentaje }` -> GO TO STEP 4
-**Output on FAILURE**:
-  - `FAILURE(invalid_state)`: `vigente_hasta <= now()` -> `409` (`CUPON_NO_VIGENTE`, `retryable=False`), sin crear `Pago`.
----
-
-### STEP 4: Cálculo del descuento acumulado y creación del Pago pendiente
-**Actor**: Servicio (`economia_service.py`) -> `economia_repo` + `mercadopago_client` (ver Escenario 06, STEP 3)
+### STEP A2: Asignación en la `API de cupones` y persistencia
+**Actor**: `service` -> `clients` (`cupones_client.asignar_cupon_a_medico`) -> `repo` -> `PostgreSQL`
 **Action**:
-  1. `cobertura_obra_social_usd = round(monto_total_usd * porcentaje_cobertura / 100, 2)` (`0.00` si es particular).
-  2. `descuento_bruto_usd = round(monto_total_usd * cupon.descuento_porcentaje / 100, 2)`
-     `descuento_cupon_usd = min(descuento_bruto_usd, monto_total_usd - cobertura_obra_social_usd)`
-     `monto_usd = max(0.00, monto_total_usd - cobertura_obra_social_usd - descuento_cupon_usd)`
-  3. Divide `monto_usd` en `cantidad_cuotas` e inserta `Pago` (`estado = PENDIENTE`, `cupon_id`, `descuento_cupon_usd`, `cobertura_obra_social_usd`) y las `Cuotas`. Después crea la preferencia de **MercadoPago** para la cuota #1.
-  4. Si `monto_usd == 0.00` (cobertura + cupón llegan al 100%): no pasa por **MercadoPago** y va directo a `STEP 5`.
-**Output on SUCCESS**: `201` con `{ pago_id, init_point, cuotas, descuento_cupon_usd, ... }`. El cupón sigue `usado = False`.
-**Output on FAILURE**: Los del Escenario 06, STEP 3 (MercadoPago o base de datos), con `rollback`. El cupón no se toca.
-
----
-
-### STEP 5: Confirmación del pago y canje del cupón
-**Actor**: **MercadoPago** -> `POST /api/v1/webhooks/mercadopago` -> `economia_service` -> `cupones_client` + `economia_repo` (ver Escenario 06, STEP 4)
-**Action**: Cuando el webhook verifica el pago `approved` de la cuota #1 (o cuando el monto es `0.00` en `STEP 4`):
-  1. Si `pago.cupon_id` existe y `cupon.usado == False`: llama a `cupones_client.canjear_cupon(paciente_id=str(paciente.id), codigo=cupon.codigo)`.
-  2. Marca `cupones.usado = True` y `usado_en = now()`, actualiza `Pago`/`Cuota` según el Escenario 06 y hace `COMMIT`.
-  3. Es idempotente: si `cupon.usado == True` (webhook duplicado), no vuelve a canjear.
-**Output on SUCCESS**: `200 OK` a **MercadoPago**. El **paciente** queda habilitado para **Sacar turno**.
+1. `asignar_cupon_a_medico(gerente_id=gerente.matricula, medico_id=medico.matricula, codigo=cupon.codigo)`. **Sin reintentos automáticos** (escritura; `API_Cupones.md`: *"No repetir escrituras automáticamente ante timeout"*).
+2. `cupon.medico_id = medico.id` y `session.commit()`.
+3. Responde `200 OK` con el cupón serializado.
+**Timeout**: `8s`
 **Output on FAILURE**:
-  - `FAILURE(transient)`: API de cupones con timeout o 5xx -> `rollback` y `503` a **MercadoPago** para que reintente el webhook.
-  - `FAILURE(cupón rechazado por la API: 400 vencido / 409 ya usado)`: el pago ya fue cobrado con descuento, así que **no se revierte**. Se marca `usado = True` igual y se emite log `CRITICAL VOUCHER_DESYNC_ALERT` para conciliación.
+  - `FAILURE(connection)`: sin conexión o timeout -> `503 CUPONES_API_NO_DISPONIBLE` (`retryable: true`). Log `WARNING` *posible asignación aplicada* (la API pudo procesarla).
+  - `FAILURE(external_5xx)` -> `502 CUPONES_API_NO_DISPONIBLE` (`retryable: true`).
+  - `FAILURE(external_auth)`: `401` de la API -> `502 CUPONES_API_CONFIGURACION`.
+  - `FAILURE(external_rejected)`: otro `4xx` -> `502 CUPONES_API_RECHAZO`.
+  - `FAILURE(db_error)` después de que la API asignó -> `ABORT_CLEANUP`.
+
+**Observable states**: Gerente ve el cupón como *"Asignado a Dr./Dra. <apellido>"*. Database: `cupones.medico_id`. Logs: `[cupon_service] step=A2_asignado cupon_id=<id> medico_id=<mid>`.
+
+### STEP B1: Validación de la asignación a paciente
+**Actor**: `router` -> `service` (`cupon_service.asignar_cupon_a_paciente`) -> `repo`
+**Action** (en este orden):
+1. Rol `MEDICO` o `GERENTE_MEDICO` (decorador). Perfil `Medico` del usuario.
+2. `paciente_id` es entero positivo (sin `bool`).
+3. Carga el `Cupón` con `FOR UPDATE`. Debe existir y `cupon.medico_id == medico_actual.id`.
+4. El `Cupón` debe estar asignado al médico y libre: `paciente_id IS NULL`, `usado = False`, `vigente_hasta` no vencido.
+5. El `Paciente` debe existir.
+6. **Vínculo médico-paciente**: `paciente.medico_id == medico_actual.id` **o** existe un `Estudio` con `paciente_id == paciente.id` y `medico_id == medico_actual.id`.
+7. **Un cupón por paciente** (`API_Cupones.md`: *"Si el paciente ya tiene un cupón en el grupo, incluso usado: 409"*): no existe ningún `Cupón` local con `paciente_id == paciente.id`, esté usado o no.
+**Timeout**: `2s`
+**Output on FAILURE**:
+  - `FAILURE(unauthenticated)` -> `401`.
+  - `FAILURE(forbidden_role)` -> `403 FORBIDDEN_ROLE`.
+  - `FAILURE(validation_error)` -> `422 PACIENTE_ID_INVALIDO`.
+  - `FAILURE(not_found)` -> `404 CUPON_NO_ENCONTRADO` / `404 PACIENTE_NO_ENCONTRADO`.
+  - `FAILURE(forbidden)`: el cupón no está asignado a este médico -> `403 CUPON_NO_PERTENECE_AL_MEDICO`; el paciente no está vinculado -> `403 PACIENTE_NO_VINCULADO`.
+  - `FAILURE(conflict)`: cupón con paciente, usado o vencido -> `409 CUPON_NO_DISPONIBLE`; paciente con un cupón previo -> `409 PACIENTE_YA_TIENE_CUPON`.
+  - Ninguna de estas fallas llama a la `API de cupones`.
+
+**Observable states**: Médico ve `"Asignando cupón…"`. Logs: `[cupon_service] step=B1_validacion cupon_id=<id> paciente_id=<pid>`.
+
+### STEP B2: Asignación en la `API de cupones`, aviso y persistencia
+**Actor**: `service` -> `clients` (`cupones_client.asignar_cupon_a_paciente`) -> `repo` -> `PostgreSQL`
+**Action**:
+1. `asignar_cupon_a_paciente(medico_id=medico.matricula, paciente_id=str(paciente.id), codigo=cupon.codigo)`. Sin reintentos automáticos.
+2. `cupon.paciente_id = paciente.id`.
+3. Crea un `Aviso` (`CanalAviso.APP`) para `paciente.usuario_id`: *"Tenés un cupón de descuento del <X>% para el pago de tu estudio. Lo vas a encontrar al momento de pagar."* **El aviso no incluye el código del cupón** (el código es canjeable; el paciente lo ve en `GET /pacientes/mi-perfil/cupones`, autenticado).
+4. `session.commit()` y responde `200 OK`.
+**Timeout**: `8s`
+**Output on FAILURE**:
+  - `FAILURE(external_conflict)`: la API responde `409` (el paciente ya tiene un cupón en el grupo) -> `409 PACIENTE_YA_TIENE_CUPON`, sin cambios locales.
+  - Conexión / `5xx` / `401` / otro `4xx` -> mismos códigos que STEP A2. Sin cambios locales ni `Aviso`.
+  - `FAILURE(db_error)` después de que la API asignó -> `ABORT_CLEANUP`.
+
+**Observable states**: Médico ve el cupón como *"Asignado a <nombre apellido>"*. Paciente ve el `Aviso` en su campana. Database: `cupones.paciente_id`, fila en `avisos`. Logs: `[cupon_service] step=B2_asignado cupon_id=<id> paciente_id=<pid>` (sin el código).
+
+### STEP C: Consultas
+1. `GET /api/v1/cupones` (`GERENTE_MEDICO`, `MEDICO`):
+   - `GERENTE_MEDICO`: los cupones que creó (`gerente_id == gerente.id`) **y** los asignados a él como médico.
+   - `MEDICO`: los asignados a él (`medico_id == medico.id`).
+   - Cada ítem incluye `estado` derivado: `usado` > `vencido` > `paciente` > `medico` > `disponible` (se evalúa en ese orden).
+   - Orden: `id` descendente.
+2. `GET /api/v1/pacientes/mi-perfil/cupones` (`PACIENTE`): sus cupones con `usado = False`, con `codigo`, `descuento_porcentaje` y `vigente_hasta`. Respuesta con `Cache-Control: private, no-store`.
+**Output on FAILURE**: `401` sin sesión; `403 FORBIDDEN_ROLE` con otro rol.
 
 ---
 
-### ABORT_CLEANUP: Reversión ante fallo en STEP 5 tras consumir cupón en API externa
-**Triggered by**: Error de base de datos en `STEP 5` después de que `STEP 4` consumió el **cupón** en la **API de cupones**.
-**Actions** (in order):
-  1. `db.session.rollback()`.
-  2. Si `canjear_cupon` ya respondió OK pero falla el `COMMIT`: el reintento del webhook vuelve a llamar a `canjear_cupon`, que responde `409` (ya usado). Ese `409` se toma como "ya canjeado" y se marca `usado = True` localmente. La **API de cupones** no ofrece `/restaurar`.
-  3. Cualquier otra inconsistencia: log `CRITICAL VOUCHER_DESYNC_ALERT` con `cupon_id`, `codigo`, `paciente_id` y `estudio_id`.
-**What customer/actor (**Paciente**) sees**: Mensaje de error indicando que el pago no pudo completarse y que no se realizó ningún cargo; su cupón permanece asignado.
-**What operator sees**: Alerta `VOUCHER_DESYNC_ALERT` o confirmación de compensación exitosa en logs.
+### ABORT_CLEANUP: La API asignó pero el commit local falló
+**Triggered by**: `FAILURE(db_error)` en STEP A2 o B2.
+**Actions**:
+1. `session.rollback()` (revierte `cupones.medico_id`/`paciente_id` y el `Aviso`).
+2. Log `CRITICAL` `VOUCHER_DESYNC_ALERT cupon_id=<id> paso=<A2|B2>` para conciliación manual: la `API de cupones` no ofrece desasignar.
+3. Responde `500 DB_ERROR` (`retryable: true`). Un reintento del mismo request vuelve a llamar a la API, que puede responder `4xx` porque el cupón ya cambió de estado allá; queda registrado por la alerta.
+**What actor sees**: *"No se pudo completar la asignación. Intente nuevamente."*
 
 ---
 
 ## State Transitions
 
 ```
-Cupon (cupones / estado en la API):
-  [Disponible (medico_id=NULL, paciente_id=NULL) / "disponible"]
-    -- (STEP 1A) --> [Asignado a Médico / "medico"]
-    -- (STEP 1B) --> [Asignado a Paciente / "paciente"]
-    -- (STEP 4: pago creado PENDIENTE) --> [Asignado a Paciente (sin cambios)]
-    -- (STEP 5: webhook approved + canjear_cupon) --> [Usado (usado=True, usado_en=now()) / "usado"]
-
-Pago (pagos):
-  [Inexistente]
-    -- (STEP 5 exitoso) --> [Registrado (anulado=False, cupon_id=<C>, descuento_cupon_usd=<D>, cobertura_obra_social_usd=<OS>, monto_usd=<M>)]
-
-Estudio (estudios.estado):
-  [EstadoEstudio.CREADO] -- (Pago particular con cupón registrado en `pagos`) --> [EstadoEstudio.CREADO (con pago activo -> habilitado para Sacar turno -> pasará a EstadoEstudio.TURNO_SACADO)]
-  [EstadoEstudio.AUTORIZADO] -- (Copago con cupón registrado en `pagos`) --> [EstadoEstudio.AUTORIZADO (habilitado para Sacar turno -> pasará a EstadoEstudio.TURNO_SACADO)]
+Cupon (cupones / API de cupones):
+  [disponible] -- STEP A (gerente -> médico) --> [medico]
+  [medico]     -- STEP B (médico -> paciente) --> [paciente]
+  [paciente]   -- Escenario 06 STEP 4 (canje) --> [usado]
+  [cualquiera no usado] -- vigente_hasta < now --> [vencido]
 ```
 
 ---
 
 ## Handoff Contracts
 
-### 1A. Gerente médico -> Backend: `PATCH /api/v1/cupones/{cupon_id}/asignar-medico`
-**Payload**: `{ "medico_id": 12 }` -> **200**: `{ "ok": true, "data": { "id": 105, "codigo": "53399388", "medico_id": 12, "paciente_id": null, "usado": false, ... } }`
+### 1. Gerente -> Backend: asignar a médico
+**Endpoint**: `POST /api/v1/cupones/{cupon_id}/asignar-medico`
+**Payload**: `{ "medico_id": 12 }`
+**Success** (`200 OK`):
+```json
+{
+  "ok": true,
+  "data": {
+    "id": 105, "codigo": "53399388", "qr_url": null, "descuento_porcentaje": 20.0,
+    "gerente_id": 4, "medico_id": 12, "paciente_id": null,
+    "usado": false, "usado_en": null, "vigente_hasta": "2026-12-31T23:59:59",
+    "estado": "medico"
+  }
+}
+```
+**Failure**: `{"ok": false, "error": "...", "code": "CUPON_NO_DISPONIBLE", "retryable": false}`
 
-### 1B. Médico -> Backend: `PATCH /api/v1/cupones/{cupon_id}/asignar-paciente`
-**Payload**: `{ "paciente_id": 45 }` -> **200**: `{ "ok": true, "data": { "id": 105, "codigo": "53399388", "medico_id": 12, "paciente_id": 45, "usado": false, ... } }`
-**Failure**: `{ "ok": false, "error": "...", "code": "PACIENTE_YA_TIENE_CUPON", "retryable": false }`
+### 2. Médico -> Backend: asignar a paciente
+**Endpoint**: `POST /api/v1/cupones/{cupon_id}/asignar-paciente`
+**Payload**: `{ "paciente_id": 45 }`
+**Success** (`200 OK`): mismo formato, con `paciente_id: 45` y `estado: "paciente"`.
 
-### 2. Paciente -> Backend: `POST /api/v1/estudios/{estudio_id}/pagos`
-**Payload**: `{ "cantidad_cuotas": 3, "codigo_cupon": "53399388" }`
-**201**: `{ "ok": true, "data": { "pago_id": 301, "estado": "pendiente", "monto_total_presupuesto_usd": 500.00, "cobertura_obra_social_usd": 200.00, "descuento_cupon_usd": 125.00, "monto_usd": 175.00, "cupon_id": 105, "init_point": "https://...", "cuotas": [...] } }`
+### 3. Gerente/Médico -> Backend: listar cupones
+**Endpoint**: `GET /api/v1/cupones`
+**Success** (`200 OK`): `{ "ok": true, "data": [ <cupón serializado con estado>, ... ] }`
 
-### 3. Backend (`cupones_client`) -> API de cupones (header `X-API-Key`)
-| Operación | Endpoint | Payload | OK |
+### 4. Paciente -> Backend: mis cupones
+**Endpoint**: `GET /api/v1/pacientes/mi-perfil/cupones`
+**Success** (`200 OK`):
+```json
+{ "ok": true, "data": [ { "id": 105, "codigo": "53399388", "descuento_porcentaje": 20.0, "vigente_hasta": "2026-12-31T23:59:59" } ] }
+```
+
+### 5. Backend -> `API de cupones` (`API_Cupones.md`)
+| Operación | Body | Éxito | Errores relevantes |
 |---|---|---|---|
-| Asignar a médico | `POST /asignar_cupon_a_medico` | `{ "p_gerente_id": "4", "p_medico_id": "12", "p_codigo": "53399388" }` | `200 true` |
-| Asignar a paciente | `POST /asignar_cupon_a_paciente` | `{ "p_medico_id": "12", "p_paciente_id": "45", "p_codigo": "53399388" }` | `200 true` (`409` si el paciente ya tiene cupón) |
-| Canjear | `POST /canjear_cupon` | `{ "p_paciente_id": "45", "p_codigo": "53399388" }` | `200 true` (`400` vencido, `409` ya usado) |
-**Timeout**: `15s`. Sin reintentos automáticos de escritura.
+| `POST /asignar_cupon_a_medico` | `{p_gerente_id, p_medico_id, p_codigo}` | `true` | `400`/`404` estado o actor no corresponde |
+| `POST /asignar_cupon_a_paciente` | `{p_medico_id, p_paciente_id, p_codigo}` | `true` | `409` el paciente ya tiene un cupón en el grupo |
 
 ---
 
@@ -227,20 +230,20 @@ Estudio (estudios.estado):
 
 | Resource | Created at step | Destroyed by | Destroy method |
 |---|---|---|---|
-| Asignación en la **API de cupones** (1A/1B) | Step 1 | — | Sin desasignación en la API: log `CRITICAL CUPON_DESYNC_ALERT` si falla el commit local |
-| `Pago` `PENDIENTE` + `Cuotas` | Step 4 | `rollback` | `db.session.rollback()` |
-| Canje en la **API de cupones** | Step 5 | — | Sin `/restaurar`: el reintento del webhook trata el `409` como "ya canjeado" |
+| Asignación en la `API de cupones` | A2 / B2 | — | No se puede deshacer: `VOUCHER_DESYNC_ALERT` para conciliación manual |
+| `cupones.medico_id` / `cupones.paciente_id` | A2 / B2 | `ABORT_CLEANUP` | `session.rollback()` |
+| Fila en `avisos` | B2 | `ABORT_CLEANUP` | `session.rollback()` |
+
 ---
 
 ## Reality Checker Findings
 
 | # | Finding | Severity | Spec section affected | Resolution |
 |---|---|---|---|---|
-| RC-1 | El modelo `Pago` en `app/src/core/models/economia.py` ya incluye `cupon_id`, `descuento_cupon_usd` y `cobertura_obra_social_usd`, soportando de forma nativa la acumulación entre descuento de **cupón** y cobertura de **obra social**. | Low | STEP 4, STEP 5 | La especificación mapea exactamente los 3 importes (`monto_usd`, `descuento_cupon_usd`, `cobertura_obra_social_usd`) sobre `Pago`. |
-| RC-2 | El LEL establece que `EstadoEstudio` solo pasa a `Turno sacado` cuando el **paciente** reserva el **turno** (`Sacar turno`), no al pagar. | Medium | State Transitions, STEP 5 | Confirmado: el pago con cupón inserta en `pagos` (`anulado = False`) y habilita la acción `Sacar turno`, manteniendo `Estudio.estado` en `Creado` (o `Autorizado`) hasta que el paciente elija su turno. |
-| RC-3 | Si la suma de `ObraSocial.porcentaje_cobertura` + `Cupon.descuento_porcentaje` supera el `100%`, el monto a pagar no debe ser negativo. | Medium | STEP 4 | Se especificó `descuento_cupon_usd = min(descuento_bruto_usd, remanente_tras_os)` y `monto_usd >= 0.00`. |
-| RC-4 | La **API de cupones** real no tiene `/vigencia`, `/consumir` ni `/restaurar`. Expone `asignar_cupon_a_medico`, `asignar_cupon_a_paciente` y `canjear_cupon`, y permite un solo cupón por paciente por grupo. | High | STEP 1, 3, 4, 5, ABORT_CLEANUP, Handoff | La vigencia se valida en local con `vigente_hasta` y el canje se hace en el webhook `approved` (Esc. 06 v2.0, ADR-001). Se agregó `PACIENTE_YA_TIENE_CUPON`. |
-| RC-5 | La v1.1 se contradecía: el resumen canjeaba en el webhook y el STEP 4 consumía antes del pago. | High | STEP 4, STEP 5 | Unificado: se canjea solo en el webhook `approved`. |
+| RC-1 | La v1.1 especificaba la aplicación del cupón con consumo **antes** de persistir el pago, contradiciendo el Anexo de la entrevista (*"se consume al confirmarse el pago inicial / primera cuota vía webhook"*) y el Escenario 06. | High | Overview, STEPs 2-5 v1.1 | v2.0: la aplicación remite al Escenario 06. |
+| RC-2 | La v1.1 usaba endpoints de la `API de cupones` que no existen (`/external/vouchers/{codigo}/vigencia`, `/consumir`, `/restaurar`). | High | Handoff 3 v1.1 | v2.0: solo `asignar_cupon_a_medico` y `asignar_cupon_a_paciente` (`API_Cupones.md`). No existe desasignar ni restaurar. |
+| RC-3 | La `API de cupones` rechaza con `409` asignar un segundo cupón al mismo paciente, aunque el primero esté usado. | Medium | STEP B1, B2 | Regla local `PACIENTE_YA_TIENE_CUPON` antes de llamar a la API, y mapeo del `409` externo. |
+| RC-4 | Los códigos de error de la API difieren entre Escenario 29 (`CUPONES_API_NO_DISPONIBLE`) y 06 (`CUPONES_API_UNAVAILABLE`). | Low | STEP A2, B2 | Este escenario vive en `cupon_service` y usa los del 29. Unificar en una revisión posterior. |
 
 ---
 
@@ -248,20 +251,29 @@ Estudio (estudios.estado):
 
 | Test | Trigger | Expected behavior |
 |---|---|---|
-| `TC-01` | Gerente asigna su cupón disponible a un médico | `200`, llama a `asignar_cupon_a_medico`, `cupones.medico_id` seteado |
-| `TC-02` | Médico titular asigna el cupón a su paciente | `200`, llama a `asignar_cupon_a_paciente`, `paciente_id` seteado, crea `Aviso` |
-| `TC-03` | Médico que no es titular intenta asignar | `403 CUPON_NO_PERTENECE_AL_MEDICO`, no llama a la API |
-| `TC-04` | Paciente que ya tiene un cupón (local o `409` de la API) | `409 PACIENTE_YA_TIENE_CUPON` |
-| `TC-05` | Pago particular de 500 USD con cupón de 20% | `201`, `Pago PENDIENTE` con `descuento_cupon_usd=100.00` y `monto_usd=400.00`. Cupón **sigue** `usado=False` y **no** se llama a `canjear_cupon` |
-| `TC-06` | Obra social 40% + cupón 25% sobre 500 USD | `cobertura=200.00`, `descuento=125.00`, `monto_usd=175.00` |
-| `TC-07` | Obra social 80% + cupón 50% sobre 500 USD | `cobertura=400.00`, `descuento=100.00` (tope), `monto_usd=0.00` -> canje directo sin MercadoPago |
-| `TC-08` | `codigo_cupon` asignado a otro paciente | `403 CUPON_AJENO`, sin `Pago` |
-| `TC-09` | Cupón con `vigente_hasta` vencido | `409 CUPON_NO_VIGENTE`, sin `Pago` |
-| `TC-10` | Cupón con `usado=True` | `409 CUPON_YA_UTILIZADO` |
-| `TC-11` | Webhook `approved` de un pago con cupón | Llama a `canjear_cupon` y marca `usado=True` y `usado_en` |
-| `TC-12` | Webhook `approved` duplicado | No vuelve a llamar a `canjear_cupon` |
-| `TC-13` | Webhook `approved` con la API de cupones caída | `503` a MercadoPago, rollback, cupón sigue `usado=False` |
-| `TC-14` | Webhook `approved` y la API responde `409` (ya usado) | Marca `usado=True` y log `VOUCHER_DESYNC_ALERT`. El pago no se revierte |
+| **TC-01** Asignar a médico (happy path) | Gerente, cupón disponible, médico existente. | `200`; `medico_id` guardado; API llamada con matrículas y código; `estado = "medico"`. |
+| **TC-02** Rol no autorizado | Sin token / médico / paciente en `asignar-medico`. | `401` / `403 FORBIDDEN_ROLE`; API no llamada. |
+| **TC-03** Cupón de otro gerente | | `403 CUPON_NO_PERTENECE_AL_GERENTE`. |
+| **TC-04** Cupón no disponible | Ya con médico / usado / vencido. | `409 CUPON_NO_DISPONIBLE`; API no llamada. |
+| **TC-05** Inexistentes | Cupón o médico inexistente. | `404 CUPON_NO_ENCONTRADO` / `404 MEDICO_NO_ENCONTRADO`. |
+| **TC-06** `medico_id` inválido | `null`, `"x"`, `true`, `0`. | `422 MEDICO_ID_INVALIDO`. |
+| **TC-07** API caída | Conexión / `5xx`. | `503`/`502 CUPONES_API_NO_DISPONIBLE`, `retryable`; sin cambios locales. |
+| **TC-08** API rechaza | `4xx`. | `502 CUPONES_API_RECHAZO`; sin cambios locales. |
+| **TC-09** Falla el commit tras asignar en la API | | `500 DB_ERROR`; `VOUCHER_DESYNC_ALERT`; sin cambios locales. |
+| **TC-10** Asignar a paciente (happy path) | Médico titular, paciente propio. | `200`; `paciente_id` guardado; API con `str(paciente.id)`; `Aviso` APP **sin el código**. |
+| **TC-11** Gerente como médico | Gerente con un cupón asignado a sí mismo y paciente propio. | `200`. |
+| **TC-12** Vínculo por estudio | Paciente de otro médico con un `Estudio` del médico actual. | `200`. |
+| **TC-13** Cupón de otro médico | | `403 CUPON_NO_PERTENECE_AL_MEDICO`. |
+| **TC-14** Paciente no vinculado | | `403 PACIENTE_NO_VINCULADO`. |
+| **TC-15** Cupón no disponible para paciente | Con paciente / usado / vencido. | `409 CUPON_NO_DISPONIBLE`. |
+| **TC-16** Paciente ya tiene cupón | Cupón previo usado (local). | `409 PACIENTE_YA_TIENE_CUPON`; API no llamada. |
+| **TC-17** `409` de la API | | `409 PACIENTE_YA_TIENE_CUPON`; sin cambios locales ni aviso. |
+| **TC-18** Inexistentes / rol | Paciente inexistente; administrativo o paciente. | `404 PACIENTE_NO_ENCONTRADO` / `403 FORBIDDEN_ROLE`. |
+| **TC-19** API caída al asignar a paciente | | `502`/`503`; sin cambios ni aviso. |
+| **TC-20** Listar como gerente | | Ve los suyos con `estado` derivado. |
+| **TC-21** Listar como médico | | Solo los asignados a él. |
+| **TC-22** Listar como paciente | `GET /cupones`. | `403 FORBIDDEN_ROLE`. |
+| **TC-23** Mis cupones | Paciente. | Solo los suyos no usados, con código; `Cache-Control: private, no-store`. |
 
 ---
 
@@ -269,17 +281,18 @@ Estudio (estudios.estado):
 
 | # | Assumption | Where verified | Risk if wrong |
 |---|---|---|---|
-| A1 | Cuando el **paciente** sube el PDF con QR o ingresa el código numérico, el frontend o el router extrae el `codigo` unificado (`Cupon.codigo`) para procesarlo. | Verificado en `app/src/core/models/economia.py` (`codigo: Mapped[str] = mapped_column(String(80), unique=True) # codigo numerico o contenido del QR`). | Bajo; ambos formatos se normalizan sobre `Cupon.codigo`. |
-| A2 | La acumulación de descuento de **cupón** y **obra social** se calcula sobre el `monto_total_usd` del `Presupuesto`, truncando el descuento al saldo remanente para que el monto a pagar nunca sea menor que `0.00 USD`. | Verificado en `.ai/2-Glosario_LEL.md` ("se acumula con la cobertura de la obra social") y `.ai/3-Escenarios.md#Escenario-30`. | Bajo. |
+| A1 | El vínculo médico-paciente es "lo dio de alta" (`pacientes.medico_id`) o "tiene un estudio suyo" (`estudios.medico_id`). Los médicos autorizados a ver la historia clínica (Escenario 40) **no** cuentan. | Entrevista: *"el médico se los va a asignar al paciente que quiera"* (sus pacientes). | Bajo: ampliarlo es agregar una condición. |
+| A2 | Identificadores para la `API de cupones`: matrícula (gerente/médico) y `str(paciente.id)` (paciente). | Escenario 29 (`gerente.matricula`) y Escenario 06 (`canjear_cupon(str(paciente.id))`). | Alto si cambia en uno solo: el canje del 06 falla. |
+| A3 | El paciente ve el código del cupón dentro de la app (`mi-perfil/cupones`), no en el aviso. El PDF con QR queda fuera de alcance (*"si no, lo pueden hacer con un código numérico y listo"*, entrevista línea 367). | Entrevista líneas 365-367. | Bajo. |
 
 ## Open Questions
 
-- Si un **paciente** aplica un **cupón** en un pago y posteriormente pierde el pago por faltar 5 veces al turno de extracción (`Pago.anulado = True`, Escenario 33), ¿el **cupón** permanece definitivamente vencido (`usado = True`)? *(Se asume que sí: el cupón ya fue consumido en el pago anulado y no se rehabilita).*
+- ¿El cupón puede usarse en un estudio con obra social? El glosario dice *"se acumula con la cobertura de la obra social"*, pero la entrevista dice que el estudio autorizado por obra social se asume *"autorizado y pagado"* (línea 295). Pendiente de consulta al cliente; no afecta la asignación.
 
 ## Spec vs Reality Audit Log
 
 | Date | Finding | Action taken |
 |---|---|---|
-| 2026-10-28 | Especificación inicial creada alineada con `Cupon`, `Presupuesto`, `Pago` y `ObraSocial` en `app/src/core/models/economia.py`. | Aprobada. |
-| 2026-11-17 | Adaptada al flujo de pago en cuotas con `MercadoPago` (Esc. 06 v2.0): descuento prorrateado antes de generar cuotas y consumo del cupón diferido al webhook `approved`. | Actualizada a v1.1. |
-| 2026-11-24 | La spec usaba `/external/vouchers/*` (vigencia, consumir, restaurar), que no existen en la API real, y se contradecía sobre cuándo consumir el cupón. | Actualizada a v1.2: endpoints reales, canje en el webhook `approved`, vigencia local, un cupón por paciente y rutas `/api/v1`. |
+| 2026-10-28 | Especificación inicial creada. | Aprobada. |
+| 2026-11-17 | Adaptada al pago en cuotas con `MercadoPago` (Esc. 06 v2.0). | Actualizada a v1.1. |
+| 2026-12-01 | RC-1 a RC-4: la aplicación duplicaba (y contradecía) al Escenario 06; endpoints de la API inexistentes; regla de un cupón por paciente; códigos de error. | v2.0: alcance reducido a la asignación y consultas; aplicación remitida al 06; endpoints y reglas según `API_Cupones.md`. |
