@@ -375,6 +375,14 @@ export default function EstudiosResultadosPage({ sesion }) {
                                                             ? "Solicitar nuevo turno"
                                                             : "Solicitar turno"}
                                                     </Link>
+                                                    {est.estado === "Creado" && (
+                                                        <Link
+                                                            to={`/paciente/estudios/${est.estudio_id}/pago`}
+                                                            className="rounded-xl border border-[#0B4F8A] bg-white px-3.5 py-2 text-xs font-semibold text-[#0B4F8A] transition hover:bg-[#EAF2FA] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B4F8A] focus-visible:ring-offset-1"
+                                                        >
+                                                            Ver pago
+                                                        </Link>
+                                                    )}
                                                     {est.cantidad_analisis > 1 && (
                                                         <Link
                                                             to={`/estudios/${est.estudio_id}/resultado`}
@@ -384,6 +392,14 @@ export default function EstudiosResultadosPage({ sesion }) {
                                                         </Link>
                                                     )}
                                                 </>
+                                            ) : esPaciente && est.estado === "Creado" ? (
+                                                <Link
+                                                    to={`/paciente/estudios/${est.estudio_id}/pago`}
+                                                    className="rounded-xl bg-[#0B4F8A] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[#093E6D] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B4F8A] focus-visible:ring-offset-1"
+                                                >
+                                                    Pagar estudio
+                                                </Link>
+
                                             ) : est.cantidad_analisis > 1 ? (
                                                 <Link
                                                     to={`/estudios/${est.estudio_id}/resultado`}
