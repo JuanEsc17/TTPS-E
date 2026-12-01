@@ -1,14 +1,15 @@
 """Repositorio de acceso a datos para presupuestos y autorizaciones (Escenario 3)."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import contains_eager, joinedload
 from src.core.database import db
-from src.core.models.economia import Autorizacion, ObraSocial, Presupuesto
-from src.core.models.enums import CanalAviso, EstadoEstudio, ResultadoAutorizacion
+from src.core.models.configuracion import Configuracion
+from src.core.models.economia import Autorizacion, Cuota, Cupon, ObraSocial, Pago, Presupuesto
+from src.core.models.enums import CanalAviso, EstadoCuota, EstadoEstudio, ResultadoAutorizacion
 from src.core.models.estudios import Estudio, EstudioGen
 from src.core.models.perfiles import Medico, Paciente
 from src.core.models.usuarios import Aviso
@@ -88,17 +89,59 @@ class EconomiaRepo:
         return autorizacion
 
     @staticmethod
-    def crear_aviso(*, usuario_id: int, mensaje: str) -> Aviso:
+    def crear_aviso(*, usuario_id: int, mensaje: str, canal: CanalAviso = CanalAviso.APP,
+                    enviado: bool = True) -> Aviso:
         aviso = Aviso(
             usuario_id=usuario_id,
             mensaje=mensaje,
-            canal=CanalAviso.APP,
-            enviado=True,
-            enviado_en=datetime.now(),
+            canal=canal,
+            enviado=enviado,
+            enviado_en=datetime.now() if enviado else None,
         )
         db.session.add(aviso)
         db.session.flush()
         return aviso
+
+    @staticmethod
+    def obtener_configuracion(clave: str) -> str | None:
+        fila = db.session.get(Configuracion, clave)
+        return fila.valor if fila else None
+    
+    @staticmethod
+    def listar_pagos_vigentes(presupuesto_id: int) -> list[Pago]:
+        """Pagos no anulados del presupuesto, bloqueados para evitar dos planes simultaneos."""
+        stmt = (
+            select(Pago)
+            .where(Pago.presupuesto_id == presupuesto_id, Pago.anulado.is_(False))
+            .with_for_update()
+        )
+        return list(db.session.scalars(stmt).all())
+
+    @staticmethod
+    def buscar_cupon_por_codigo(codigo: str) -> Cupon | None:
+        """Consulta parametrizada (sin SQL injection) y bloqueada (sin doble uso concurrente)."""
+        stmt = select(Cupon).where(Cupon.codigo == codigo).with_for_update()
+        return db.session.scalars(stmt).first()
+
+    @staticmethod
+    def crear_pago(**campos) -> Pago:
+        pago = Pago(**campos)
+        db.session.add(pago)
+        db.session.flush()
+        return pago
+
+    @staticmethod
+    def crear_cuotas(*, pago_id: int, plan: list[tuple[int, Decimal, date]],
+                     estado: EstadoCuota = EstadoCuota.PENDIENTE,
+                     pagada_en: datetime | None = None) -> list[Cuota]:
+        cuotas = [
+            Cuota(pago_id=pago_id, numero_cuota=numero, monto_usd=monto,
+                  fecha_vencimiento=vencimiento, estado=estado, pagada_en=pagada_en)
+            for numero, monto, vencimiento in plan
+        ]
+        db.session.add_all(cuotas)
+        db.session.flush()
+        return cuotas
 
     @staticmethod
     def guardar_cambios() -> None:
@@ -107,3 +150,4 @@ class EconomiaRepo:
     @staticmethod
     def deshacer_cambios() -> None:
         db.session.rollback()
+

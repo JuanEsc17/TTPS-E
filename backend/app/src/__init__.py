@@ -28,6 +28,7 @@ from .web.api.sample_sets import sample_sets_bp
 from .web.api.snomed import snomed_bp
 from .web.handlers.errors import registrar_manejadores_errores
 from .web.api.cupones import cupones_bp
+from .web.api.pagos import pagos_bp
 
 
 def _cargar_entorno(ruta_env: Path | None = None) -> None:
@@ -100,7 +101,8 @@ def create_app(config: dict | None = None) -> Flask:
     app.register_blueprint(salud_bp)
     app.register_blueprint(presupuestos_bp)
     app.register_blueprint(cupones_bp)
-
+    app.register_blueprint(pagos_bp)
+    
     @app.cli.command("init-db")
     def init_db_cli() -> None:
         """Crea las tablas faltantes en la base de datos configurada de forma idempotente."""
