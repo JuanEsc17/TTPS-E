@@ -11,6 +11,7 @@ from src.core.models import (
     CanalAviso,
     CentroExtraccion,
     EstadoEstudio,
+    EstadoPago,
     Estudio,
     Medico,
     Paciente,
@@ -247,6 +248,7 @@ def test_solicitar_turno_estudio_creado_con_pago_particular_activo(
     pago = Pago(
         presupuesto_id=presupuesto.id,
         tipo=TipoPago.PARTICULAR,
+        estado=EstadoPago.PAGADO,
         monto_usd=Decimal("1200.00"),
         anulado=False,
     )
@@ -378,6 +380,7 @@ def test_solicitar_turno_estudio_no_habilitado_retorna_409(
             Pago(
                 presupuesto_id=presupuesto.id,
                 tipo=TipoPago.PARTICULAR,
+                estado=EstadoPago.PAGADO,
                 monto_usd=Decimal("900.00"),
                 anulado=True,
             )

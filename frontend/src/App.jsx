@@ -29,6 +29,11 @@ import AltaGerenteMedicoPage from "./pages/AltaGerenteMedicoPage";
 import AltaAdministrativoPage from "./pages/AltaAdministrativoPage";
 import MedicosAutorizadosPacientePage from "./pages/MedicosAutorizadosPacientePage";
 import HistoriaClinicaPacientePage from "./pages/HistoriaClinicaPacientePage";
+import CuponesGerenciaPage from "./pages/CuponesGerenciaPage";
+import PagarEstudioPage from "./pages/PagarEstudioPage";
+import RetornoPagoPage from "./pages/RetornoPagoPage";
+import SeguimientoVusPage from "./pages/SeguimientoVusPage";
+
 
 const RUTAS_INICIO = [
   { path: "/admin/dashboard", titulo: "Administración general" },
@@ -81,6 +86,7 @@ export default function App() {
           <Route path="/paciente/medicos-autorizados" element={<MedicosAutorizadosPacientePage sesion={sesion} />} />
           <Route path="/medico/estudios" element={<EstudiosMedicoPage sesion={sesion} />} />
           <Route path="/medico/estudios/nuevo" element={<AltaEstudioPage sesion={sesion} />} />
+          <Route path="/seguimiento-vus" element={<SeguimientoVusPage sesion={sesion} />} />
           <Route path="/estudios/:estudioId/resultado" element={<ResultadoEstudioPage sesion={sesion} />} />
           <Route path="/medico/pacientes" element={<PacientesMedicoPage sesion={sesion} />} />
           <Route path="/medico/pacientes/nuevo" element={<AltaPacientePage sesion={sesion} />} />
@@ -92,6 +98,10 @@ export default function App() {
           <Route
             path="/cambiar-password"
             element={<CambiarPasswordPage sesion={sesion} onSesion={manejarSesion} />}
+          />
+          <Route
+            path="/gerencia/cupones"
+            element={<CuponesGerenciaPage sesion={sesion} />}
           />
           <Route
             path="/gerencia/patologias"
@@ -128,6 +138,14 @@ export default function App() {
           <Route
             path="/paciente/estudios/:estudioId/turno"
             element={<SolicitarTurnoPage sesion={sesion} />}
+          />
+          <Route
+            path="/paciente/estudios/:estudioId/pago"
+            element={<PagarEstudioPage sesion={sesion} />}
+          />
+          <Route
+            path="/paciente/estudios/:estudioId/pago/retorno"
+            element={<RetornoPagoPage sesion={sesion} />}
           />
           <Route
             path="/paciente/mis-turnos"

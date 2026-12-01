@@ -54,3 +54,36 @@ export async function altaEstudioRequest(token, payload) {
     });
     return parseResponse(resp, "No se pudo dar de alta el estudio.");
 }
+
+export async function listarEstudiosFamiliaresVinculadosRequest(token, estudioId) {
+    const resp = await fetch(`/api/v1/estudios/${estudioId}/familiares-vinculados`, {
+        headers: { Authorization: `Bearer ${token}` },
+    });
+    return parseResponse(resp, "No se pudieron cargar los estudios de familiares vinculados.");
+}
+
+export async function consultarEstudioFamiliarVinculadoRequest(token, estudioId, estudioRelacionadoId) {
+    const resp = await fetch(
+        `/api/v1/estudios/${estudioId}/familiares-vinculados/${estudioRelacionadoId}`,
+        { headers: { Authorization: `Bearer ${token}` } }
+    );
+    return parseResponse(resp, "No se pudo consultar el detalle del estudio familiar vinculado.");
+}
+
+export async function consultarSeguimientoVusRequest(
+    token,
+    { desde = "", hasta = "", estadoPlazo = "", signal } = {}
+) {
+    const params = new URLSearchParams();
+    if (desde) params.set("desde", desde);
+    if (hasta) params.set("hasta", hasta);
+    if (estadoPlazo) params.set("estado_plazo", estadoPlazo);
+
+    const qs = params.toString();
+    const url = qs ? `/api/v1/estudios/seguimiento-vus?${qs}` : "/api/v1/estudios/seguimiento-vus";
+    const resp = await fetch(url, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal,
+    });
+    return parseResponse(resp, "No se pudo cargar la agenda de seguimiento VUS.");
+}

@@ -1,25 +1,28 @@
 """Obras sociales, cupones, presupuestos, pagos y autorizaciones."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     Enum,
     ForeignKey,
+    Index,
     Integer,
     Numeric,
     String,
+    UniqueConstraint,
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .base import Base, TimestampMixin
-from .enums import ResultadoAutorizacion, TipoPago
+from .enums import EstadoCuota, EstadoPago, MedioPago, ResultadoAutorizacion, TipoPago
 
 if TYPE_CHECKING:
     from .estudios import Estudio
@@ -74,16 +77,51 @@ class Pago(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     presupuesto_id: Mapped[int] = mapped_column(ForeignKey("presupuestos.id"), index=True)
     tipo: Mapped[TipoPago] = mapped_column(Enum(TipoPago))
-    monto_usd: Mapped[Decimal] = mapped_column(Numeric(10, 2))
+    medio_pago: Mapped[MedioPago] = mapped_column(Enum(MedioPago), default=MedioPago.MERCADOPAGO)
+    estado: Mapped[EstadoPago] = mapped_column(
+        Enum(EstadoPago), default=EstadoPago.PENDIENTE, index=True)
+    cantidad_cuotas: Mapped[int] = mapped_column(Integer, default=1)
+    monto_usd: Mapped[Decimal] = mapped_column(Numeric(10, 2))          # neto, ya con el cupon aplicado
     cupon_id: Mapped[int | None] = mapped_column(ForeignKey("cupones.id"))
     descuento_cupon_usd: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=0)
     cobertura_obra_social_usd: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=0)
+    mp_preference_id: Mapped[str | None] = mapped_column(String(120), index=True)
+    mp_payment_id: Mapped[str | None] = mapped_column(String(120), index=True)
+    mp_external_reference: Mapped[str | None] = mapped_column(String(120), unique=True)
     anulado: Mapped[bool] = mapped_column(Boolean, default=False)
     fecha: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
     presupuesto: Mapped[Presupuesto] = relationship(back_populates="pagos")
     cupon: Mapped[Cupon | None] = relationship()
+    cuotas: Mapped[list[Cuota]] = relationship(
+        back_populates="pago", cascade="all, delete-orphan", order_by="Cuota.numero_cuota")
 
+    __table_args__ = (CheckConstraint("cantidad_cuotas >= 1"),)
+
+class Cuota(TimestampMixin, Base):
+    """Una de las N partes de un Pago (ADR-001). La #1 la cobra el Esc. 06; las demas el Esc. 38."""
+    __tablename__ = "cuotas"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    pago_id: Mapped[int] = mapped_column(ForeignKey("pagos.id", ondelete="CASCADE"), index=True)
+    numero_cuota: Mapped[int] = mapped_column(Integer)
+    monto_usd: Mapped[Decimal] = mapped_column(Numeric(10, 2))
+    fecha_vencimiento: Mapped[date] = mapped_column(Date, index=True)
+    estado: Mapped[EstadoCuota] = mapped_column(
+        Enum(EstadoCuota), default=EstadoCuota.PENDIENTE, index=True)
+    mp_preference_id: Mapped[str | None] = mapped_column(String(120), index=True)
+    mp_payment_id: Mapped[str | None] = mapped_column(String(120), index=True)
+    mp_status_detail: Mapped[str | None] = mapped_column(String(120))
+    pagada_en: Mapped[datetime | None] = mapped_column(DateTime)
+
+    pago: Mapped[Pago] = relationship(back_populates="cuotas")
+
+    __table_args__ = (
+        UniqueConstraint("pago_id", "numero_cuota", name="uq_cuota_pago_numero"),
+        CheckConstraint("numero_cuota >= 1"),
+        CheckConstraint("monto_usd >= 0"),
+        Index("idx_cuotas_estado_vencimiento", "estado", "fecha_vencimiento"),
+    )
 
 class Autorizacion(Base):
     """Decision de la obra social. Una reautorizacion es una nueva fila para el mismo estudio."""

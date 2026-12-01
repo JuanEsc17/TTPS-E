@@ -15,11 +15,13 @@ from .web.api.admin_usuarios import admin_usuarios_bp
 from .web.api.auth import auth_bp
 from .web.api.bioinformatica import bioinformatica_bp
 from .web.api.chatbot import chatbot_bp
+from .web.api.cupones import cupones_bp
 from .web.api.estudios import estudios_bp
 from .web.api.logistica import logistica_bp
 from .web.api.medicos import medicos_bp
 from .web.api.muestras import muestras_bp
 from .web.api.pacientes import pacientes_bp
+from .web.api.pagos import pagos_bp
 from .web.api.patologias import patologias_bp
 from .web.api.presupuestos import presupuestos_bp
 from .web.api.resultados import resultados_bp
@@ -98,6 +100,8 @@ def create_app(config: dict | None = None) -> Flask:
     app.register_blueprint(sample_sets_bp)
     app.register_blueprint(salud_bp)
     app.register_blueprint(presupuestos_bp)
+    app.register_blueprint(cupones_bp)
+    app.register_blueprint(pagos_bp)
 
     @app.cli.command("init-db")
     def init_db_cli() -> None:
@@ -117,6 +121,19 @@ def create_app(config: dict | None = None) -> Flask:
             f"Errores: {len(resumen['errores'])}"
         )
 
+    @app.cli.command("procesar-recordatorios-vus")
+    def procesar_recordatorios_vus_cli() -> None:
+        """Ejecuta el cron diario de recordatorios preventivos (30d) y anuales por diagnostico VUS."""
+        from .core.services import estudio_service
+
+        resumen = estudio_service.procesar_recordatorios_vus()
+        print(
+            f"Estudios evaluados: {resumen['procesados']} | "
+            f"Preavisos 30d: {resumen['preaviso_30d']} | "
+            f"Cumplimientos anuales: {resumen['cumplimiento_anual']} | "
+            f"Avisos emitidos: {resumen['avisos_emitidos']} | "
+            f"Errores: {len(resumen['errores'])}"
+        )
     app.register_blueprint(admin_usuarios_bp)   
     
     return app

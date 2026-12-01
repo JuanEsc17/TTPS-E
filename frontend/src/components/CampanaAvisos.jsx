@@ -215,9 +215,15 @@ export default function CampanaAvisos({ sesion }) {
                         ) : (
                             <ul className="divide-y divide-slate-100">
                                 {avisos.map((aviso) => {
+                                    const esRecordatorioVus =
+                                        puedeAbrirResultado &&
+                                        /reevaluaci[oó]n|diagn[oó]stico vus|resultado vus/i.test(
+                                            aviso.mensaje || ""
+                                        );
                                     const esResultado =
                                         puedeAbrirResultado &&
                                         Boolean(aviso.estudio_id) &&
+                                        !esRecordatorioVus &&
                                         /resultado/i.test(aviso.mensaje || "");
                                     const esBandejaBio =
                                         rol === "bioinformatico" &&
@@ -261,7 +267,19 @@ export default function CampanaAvisos({ sesion }) {
                                             </div>
                                             <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-500">
                                                 <span>{fecha}</span>
-                                                {esResultado ? (
+                                                {esRecordatorioVus ? (
+                                                    <Link
+                                                        to={
+                                                            aviso.estudio_id
+                                                                ? `/estudios/${aviso.estudio_id}/resultado`
+                                                                : "/seguimiento-vus"
+                                                        }
+                                                        onClick={() => setAbierto(false)}
+                                                        className="font-semibold text-amber-800 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B4F8A]"
+                                                    >
+                                                        Ver seguimiento VUS →
+                                                    </Link>
+                                                ) : esResultado ? (
                                                     <Link
                                                         to={`/estudios/${aviso.estudio_id}/resultado`}
                                                         onClick={() => setAbierto(false)}

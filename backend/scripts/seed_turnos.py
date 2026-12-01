@@ -13,8 +13,10 @@ from src.core.models import (
     CentroExtraccion,
     DispositivoConocido,
     EstadoEstudio,
+    EstadoPago,
     Estudio,
     Medico,
+    MedioPago,
     Muestra,
     OrdenDelDiaParada,
     Paciente,
@@ -202,6 +204,8 @@ def _asegurar_datos_ausencias_y_historial(
     pago = Pago(
         presupuesto_id=presupuesto.id,
         tipo=TipoPago.PARTICULAR,
+        medio_pago=MedioPago.MERCADOPAGO,
+        estado=EstadoPago.PAGADO,
         monto_usd=Decimal("500.00"),
         anulado=False,
     )

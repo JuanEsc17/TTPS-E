@@ -26,15 +26,18 @@ from .clinica import (
     Variante,
 )
 from .configuracion import Configuracion
-from .economia import Autorizacion, Cupon, Demanda, ObraSocial, Pago, Presupuesto
+from .economia import Autorizacion, Cuota, Cupon, Demanda, ObraSocial, Pago, Presupuesto
 from .enums import (
     CanalAviso,
     ClasificacionVariante,
     ConclusionDiagnostica,
     EntidadAuditable,
+    EstadoCuota,
     EstadoEstudio,
+    EstadoPago,
     EstadoSampleSet,
     EstrategiaCDSS,
+    MedioPago,
     MotivoDescarte,
     OrigenGen,
     ResultadoAutorizacion,
@@ -43,7 +46,7 @@ from .enums import (
     TipoAnalisis,
     TipoPago,
 )
-from .estudios import Estudio, EstudioGen
+from .estudios import Estudio, EstudioFamiliarVinculado, EstudioGen
 from .logistica import (
     Muestra,
     OrdenDelDia,
@@ -88,22 +91,27 @@ __all__ = [
     "CodigoVerificacion",
     "ConclusionDiagnostica",
     "Configuracion",
+    "Cuota",
     "Cupon",
     "DatosCrudos",
     "Demanda",
     "DispositivoConocido",
     "EntidadAuditable",
     "Especialidad",
+    "EstadoCuota",
     "EstadoEstudio",
+    "EstadoPago",
     "EstadoSampleSet",
     "EstrategiaCDSS",
     "Estudio",
+    "EstudioFamiliarVinculado",
     "EstudioGen",
     "Familiar",
     "FamiliarSintoma",
     "Gen",
     "Medico",
     "MedicoEspecialidad",
+    "MedioPago",
     "MotivoDescarte",
     "Muestra",
     "ObraSocial",
