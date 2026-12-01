@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { iniciarPagoRequest, obtenerResumenPagoRequest } from "../api/pagos";
 
-const OPCIONES_CUOTAS = [1, 3, 6, 12];
+const OPCIONES_CUOTAS_SUGERIDAS = [1, 3, 6, 12];
 const ESTADOS_CONFIRMADOS = ["pagado", "parcial"];
 
 // Mensajes más claros que los del backend para los errores que el paciente puede resolver reintentando
@@ -77,11 +77,24 @@ function TablaCuotas({ cuotas }) {
         </div>
     );
 }
+// Solo se redirige al checkout de MercadoPago o a una ruta propia (el fake de dev_pagos.py)
 function urlSegura(url) {
     if (typeof url !== "string") return null;
-    const esHttps = url.startsWith("https://");
-    const esRutaPropia = url.startsWith("/") && !url.startsWith("//");
-    return esHttps || esRutaPropia ? url : null;
+    if (url.startsWith("/") && !url.startsWith("//")) return url;
+    try {
+        const { protocol, hostname } = new URL(url);
+        const esMercadoPago = /(^|\.)mercadopago\.com(\.[a-z]{2})?$/.test(hostname);
+        return protocol === "https:" && esMercadoPago ? url : null;
+    } catch {
+        return null;
+    }
+}
+
+// Las cuotas sugeridas que entran en el máximo, más el máximo mismo si no es una de ellas
+function opcionesCuotas(maximo) {
+    const opciones = OPCIONES_CUOTAS_SUGERIDAS.filter((n) => n <= maximo);
+    if (maximo >= 1 && !opciones.includes(maximo)) opciones.push(maximo);
+    return opciones;
 }
 
 export default function PagarEstudioPage({ sesion }) {
@@ -252,7 +265,7 @@ export default function PagarEstudioPage({ sesion }) {
             );
         }
 
-        const opciones = OPCIONES_CUOTAS.filter((n) => n <= cuotasMaximas);
+        const opciones = opcionesCuotas(cuotasMaximas);
         return (
             <Tarjeta>
                 <p className="text-sm text-slate-600">Monto del presupuesto</p>

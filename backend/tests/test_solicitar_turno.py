@@ -246,7 +246,6 @@ def test_solicitar_turno_estudio_creado_con_pago_particular_activo(
     session.flush()
 
     pago = Pago(
-
         presupuesto_id=presupuesto.id,
         tipo=TipoPago.PARTICULAR,
         estado=EstadoPago.PAGADO,

@@ -102,7 +102,7 @@ def create_app(config: dict | None = None) -> Flask:
     app.register_blueprint(presupuestos_bp)
     app.register_blueprint(cupones_bp)
     app.register_blueprint(pagos_bp)
-    
+
     @app.cli.command("init-db")
     def init_db_cli() -> None:
         """Crea las tablas faltantes en la base de datos configurada de forma idempotente."""

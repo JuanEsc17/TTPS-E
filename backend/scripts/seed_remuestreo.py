@@ -14,9 +14,11 @@ from src.core.models import (
     DispositivoConocido,
     EntidadAuditable,
     EstadoEstudio,
+    EstadoPago,
     EstadoSampleSet,
     Estudio,
     Medico,
+    MedioPago,
     Muestra,
     Paciente,
     Pago,
@@ -316,6 +318,8 @@ def cargar_estudios_remuestreo() -> list[dict]:
                     Pago(
                         presupuesto_id=pres.id,
                         tipo=TipoPago.PARTICULAR,
+                        medio_pago=MedioPago.MERCADOPAGO,
+                        estado=EstadoPago.PAGADO,
                         monto_usd=Decimal("500.00"),
                         anulado=False,
                     )

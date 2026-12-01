@@ -20,6 +20,7 @@ from src.core.models.enums import (
     CanalAviso,
     EstadoCuota,
     EstadoEstudio,
+    EstadoPago,
     ResultadoAutorizacion,
 )
 from src.core.models.estudios import Estudio, EstudioGen
@@ -134,6 +135,21 @@ class EconomiaRepo:
         """Consulta parametrizada (sin SQL injection) y bloqueada (sin doble uso concurrente)."""
         stmt = select(Cupon).where(Cupon.codigo == codigo).with_for_update()
         return db.session.scalars(stmt).first()
+
+    @staticmethod
+    def existe_pago_vigente_con_cupon(cupon_id: int, excluir_presupuesto_id: int) -> bool:
+        """True si el cupon ya esta reservado por un pago no anulado de otro presupuesto."""
+        stmt = (
+            select(Pago.id)
+            .where(
+                Pago.cupon_id == cupon_id,
+                Pago.presupuesto_id != excluir_presupuesto_id,
+                Pago.anulado.is_(False),
+                Pago.estado.in_((EstadoPago.PENDIENTE, EstadoPago.PARCIAL, EstadoPago.PAGADO)),
+            )
+            .limit(1)
+        )
+        return db.session.scalar(stmt) is not None
 
     @staticmethod
     def crear_pago(**campos) -> Pago:

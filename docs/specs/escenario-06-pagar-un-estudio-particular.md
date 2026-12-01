@@ -1,5 +1,5 @@
 # WORKFLOW: Escenario 6 – Pagar un estudio particular
-**Versión**: 2.2
+**Versión**: 2.3
 **Fecha**: 2026-11-30
 **Autor**: Workflow Architect
 **Estado**: Approved
@@ -97,12 +97,13 @@
 **Action**:
 1. Si `codigo_cupon` fue informado:
    - Verifica en `cupones` que exista, `cupon.usado == False` y `cupon.paciente_id == estudio.paciente_id`.
+   - Verifica que el cupón no esté reservado por otro `Pago` con `anulado == False` y estado `PENDIENTE`/`PARCIAL`/`PAGADO` de **otro** `Presupuesto` (evita aplicar el mismo descuento en dos estudios del paciente). Si lo está -> `CUPON_INVALIDO_O_VENCIDO`.
    - Consulta vigencia en `API de cupones` (`GET /cupones?estado=paciente...` o validación vigente); **no lo consume todavía** para evitar perder el cupón si el paciente abandona el checkout de `MercadoPago`.
    - Calcula `descuento_cupon_usd = round(presupuesto.monto_total_usd * (cupon.descuento_porcentaje / 100), 2)`.
    - Calcula `monto_neto_usd = max(Decimal("0.00"), presupuesto.monto_total_usd - descuento_cupon_usd)`.
 2. Si no hay cupón: `descuento_cupon_usd = Decimal("0.00")` y `monto_neto_usd = presupuesto.monto_total_usd`.
 3. Si `monto_neto_usd == Decimal("0.00")` (cupón 100%): registra directamente el `Pago` en estado `PAGADO` (`1` cuota en `0.00` pagada), ejecuta los efectos de `confirmar_primera_cuota` (STEP 4) y habilita `Sacar turno` **sin pasar por `MercadoPago`** -> `201 Created` sin `init_point`.
-4. De lo contrario, divide `monto_neto_usd` en `cantidad_cuotas` partes iguales (`monto_cuota_base = round(monto_neto_usd / cantidad_cuotas, 2)`, ajustando la diferencia de centavos en la cuota 1 para que la suma exacta sea `monto_neto_usd`), con `fecha_vencimiento` mensual (`hoy` para cuota 1, `+30 días * (i - 1)` o mismo día del mes siguiente para cuotas `2..N`).
+4. De lo contrario, divide `monto_neto_usd` en `cantidad_cuotas` partes iguales (`monto_cuota_base = floor(monto_neto_usd / cantidad_cuotas, 2)` —redondeo hacia abajo para que la cuota 1 nunca quede negativa—, ajustando la diferencia de centavos en la cuota 1 para que la suma exacta sea `monto_neto_usd`), con `fecha_vencimiento` mensual (`hoy` para cuota 1, `+30 días * (i - 1)` o mismo día del mes siguiente para cuotas `2..N`). Si `monto_cuota_base == 0.00` -> `422 CANTIDAD_CUOTAS_INVALIDA`.
 **Timeout**: `5s`
 **Input**: `Presupuesto`, `cantidad_cuotas`, `codigo_cupon` (opcional).
 **Output on SUCCESS**: `monto_neto_usd`, `descuento_cupon_usd`, lista de `N` montos y vencimientos de `Cuota` -> `GO TO STEP 3`
@@ -291,7 +292,7 @@ Las `back_urls` que arma el Escenario 38 apuntan a `/paciente/estudios/{estudio_
 
 | # | Finding | Severity | Spec section affected | Resolution |
 |---|---|---|---|---|
-| RC-1 | En `app/src/core/models/economia.py`, `Pago` actualmente solo tiene `tipo`, `monto_usd`, `cupon_id`, `descuento_cupon_usd`, `cobertura_obra_social_usd`, `anulado` y `fecha`; no existen aún la tabla `cuotas` ni los campos `mp_preference_id`, `mp_payment_id`, `estado`, `medio_pago`, `cantidad_cuotas`, ni el cliente `mercadopago_client.py`. | High | `DER.md`, STEP 3 & STEP 4 | **Este escenario es dueño del modelo y de la única migración** de `pagos`/`cuotas` y de los enums `EstadoPago`, `EstadoCuota`, `MedioPago` ([ADR-005](../ADRs/ADR-005-frontera-mercadopago-escenarios-06-38.md)). `mercadopago_client.py` lo provee el Escenario 38. |
+| RC-1 | En `app/src/core/models/economia.py`, `Pago` actualmente solo tiene `tipo`, `monto_usd`, `cupon_id`, `descuento_cupon_usd`, `cobertura_obra_social_usd`, `anulado` y `fecha`; no existen aún la tabla `cuotas` ni los campos `mp_preference_id`, `mp_payment_id`, `estado`, `medio_pago`, `cantidad_cuotas`, ni el cliente `mercadopago_client.py`. | High | `DER.md`, STEP 3 & STEP 4 | **Este escenario es dueño del modelo y de la única migración** de `pagos`/`cuotas` y de los enums `EstadoPago`, `EstadoCuota`, `MedioPago` ([ADR-005](../ADRs/ADR-005-frontera-mercadopago-escenarios-06-38.md)). `mercadopago_client.py` lo provee el Escenario 38. **Nota (v2.3):** el proyecto no usa Alembic todavía; `flask init-db` (`create_all`) no altera la tabla `pagos` existente, por lo que una base creada antes de esta versión debe recrearse (o agregar las columnas a mano) antes de usar el escenario. |
 | RC-2 | El LEL define que el `Estudio` permanece en `EstadoEstudio.CREADO` hasta que el `Paciente` reserva turno (`Turno sacado`). | Medium | State Transitions | Se mantiene `Estudio.estado == CREADO` al confirmarse el pago/cuota 1, habilitando `Sacar turno` en Escenario 7. |
 | RC-3 | La v2.0 especificaba el webhook, la creación de la preferencia y las reglas de `Pago.estado` duplicadas con el Escenario 38, con una contradicción en el rechazo (`Pago -> RECHAZADO` vs. solo la cuota). | High | STEP 3, STEP 4, Handoff 2 | v2.1: todo lo de `MercadoPago` pasa al Escenario 38; este escenario define `confirmar_primera_cuota` y usa `generar_checkout_cuota`. Regla de rechazo unificada en el ADR-005. |
 
@@ -315,6 +316,8 @@ Las `back_urls` que arma el Escenario 38 apuntan a `/paciente/estudios/{estudio_
 | **TC-12: Resumen con pago vigente** | Ídem con un `Pago(PARCIAL)` y un pago anulado previo. | Devuelve solo el pago no anulado con sus cuotas; `habilitado_sacar_turno = true`. |
 | **TC-13: Resumen ajeno** | Otro paciente o un médico. | `403 FORBIDDEN_NOT_OWNER`; estudio inexistente `404`. |
 | **TC-14: Solo un pago confirmado habilita el turno** | `Pago` en `PENDIENTE`/`RECHAZADO` vs `PARCIAL`/`PAGADO`. | Solo `PARCIAL` y `PAGADO` habilitan `Sacar turno`. |
+| **TC-15: Cupón reservado en otro estudio** | El paciente inicia el pago de dos estudios con el mismo cupón. | El segundo responde `422 CUPON_INVALIDO_O_VENCIDO`; reiniciar el pago del **mismo** estudio con ese cupón sigue permitido. |
+| **TC-16: Plan de cuotas con montos chicos** | `monto_neto_usd` de pocos centavos en muchas cuotas. | Las cuotas suman exacto, ninguna es `<= 0`; si la base queda en `0.00` -> `422 CANTIDAD_CUOTAS_INVALIDA`. |
 
 *Los casos de webhook (approved/rejected, idempotencia, firma inválida) están en el Escenario 38.*
 
@@ -339,3 +342,4 @@ Las `back_urls` que arma el Escenario 38 apuntan a `/paciente/estudios/{estudio_
 | 2026-11-17 | Actualizada a v2.0 para soporte de cuotas vía `MercadoPago`, webhooks idempotentes y registro de auditoría en `registro_modificaciones`. | Actualizada y alineada con `ADR-001` y `DER.md`. |
 | 2026-11-30 | Webhook, preferencia y reglas de `Pago.estado` duplicadas con el Escenario 38, con contradicción en el rechazo (RC-3). | v2.1: toda la integración con `MercadoPago` pasa al Escenario 38 ([ADR-005](../ADRs/ADR-005-frontera-mercadopago-escenarios-06-38.md)). STEP 3 invoca `generar_checkout_cuota`; STEP 4 pasa a ser `confirmar_primera_cuota`. Este escenario queda como dueño de la migración. Test cases de webhook movidos al 38. |
 | 2026-12-01 | Frontend necesita el monto antes de pagar; checkout abandonado habilitaba el turno; código de cupón en logs. | v2.2: Handoff 3 (`GET .../pago`) y 4 (retorno MP), `ESTADO_ESTUDIO_INVALIDO`, log con `cupon_id`, TC-11 a TC-14. Regla de habilitación de turno exige `PAGADO`/`PARCIAL`. |
+| 2026-12-01 | Revisión de código: el mismo cupón podía descontarse en dos estudios; el redondeo del plan podía dejar la cuota 1 negativa; esquema sin migración. | v2.3: reserva del cupón por `Pago` vigente, base de cuota redondeada hacia abajo, nota de recreación de BD, TC-15 y TC-16. |

@@ -46,8 +46,8 @@ from src.core.models import (
     TipoPago,
     Usuario,
 )
-from src.core.services.economia_service import EconomiaService
-from src.core.services.excepciones import ErrorDominio
+from src.core.services.economia_service import EconomiaService, _armar_plan_cuotas
+from src.core.services.excepciones import ErrorDatosInvalidos, ErrorDominio
 from src.core.services.seguridad import SCOPE_ACCESO_COMPLETO, emitir_token
 from src.core.services.turno_service import TurnoService
 
@@ -436,6 +436,66 @@ def test_tc04b_api_cupones_caida(app, client, session, datos_pago, crear_cupon, 
     assert body["code"] == "CUPONES_API_UNAVAILABLE"
     assert body["retryable"] is True
     assert len(clientes_externos["cupones"].consultas) >= 1
+    assert _contar(session, Pago) == 0
+
+
+def test_tc15_cupon_reservado_en_otro_estudio(app, client, session, datos_pago, crear_cupon,
+                                              clientes_externos):
+    """TC-15: un cupon con pago vigente en otro estudio del paciente no se puede reutilizar."""
+    crear_cupon()
+    headers = _headers(app, datos_pago["u_pac"])
+
+    primero = client.post(_url(datos_pago["est_500"].id), headers=headers,
+                          json={"cantidad_cuotas": 1, "codigo_cupon": CODIGO_CUPON})
+    assert primero.status_code == 201
+
+    segundo = client.post(_url(datos_pago["est_100"].id), headers=headers,
+                          json={"cantidad_cuotas": 1, "codigo_cupon": CODIGO_CUPON})
+
+    assert segundo.status_code == 422
+    assert segundo.get_json()["code"] == "CUPON_INVALIDO_O_VENCIDO"
+    assert _contar(session, Pago) == 1
+
+
+def test_tc15b_cupon_reutilizable_al_reemplazar_pago_del_mismo_estudio(
+        app, client, session, datos_pago, crear_cupon, clientes_externos):
+    """TC-15b: reiniciar el pago del mismo estudio con el mismo cupon sigue permitido."""
+    crear_cupon()
+    headers = _headers(app, datos_pago["u_pac"])
+    url = _url(datos_pago["est_500"].id)
+
+    assert client.post(url, headers=headers,
+                       json={"cantidad_cuotas": 1, "codigo_cupon": CODIGO_CUPON}).status_code == 201
+    resp = client.post(url, headers=headers, json={"cantidad_cuotas": 3, "codigo_cupon": CODIGO_CUPON})
+
+    assert resp.status_code == 201
+    assert resp.get_json()["data"]["descuento_cupon_usd"] == "100.00"
+
+
+@pytest.mark.parametrize("neto, cantidad", [("100.00", 3), ("0.12", 12), ("0.23", 12), ("200.00", 3)])
+def test_tc16_plan_cuotas_suma_exacta_y_sin_negativos(neto, cantidad):
+    """TC-16: las cuotas suman el neto, ninguna es <= 0 y la 1 absorbe el ajuste."""
+    plan = _armar_plan_cuotas(Decimal(neto), cantidad, date.today())
+
+    montos = [monto for _, monto, _ in plan]
+    assert sum(montos) == Decimal(neto)
+    assert all(m > 0 for m in montos)
+    assert montos[0] >= max(montos[1:], default=montos[0])
+
+
+def test_tc16b_plan_cuotas_monto_demasiado_bajo(app, client, session, datos_pago, crear_cupon,
+                                                clientes_externos):
+    """TC-16b: cupon 99.99% sobre 100 USD en 12 cuotas -> cada cuota quedaria en 0.00 -> 422."""
+    with pytest.raises(ErrorDatosInvalidos) as exc:
+        _armar_plan_cuotas(Decimal("0.10"), 12, date.today())
+    assert exc.value.codigo == "CANTIDAD_CUOTAS_INVALIDA"
+
+    crear_cupon(descuento="99.99")
+    resp = client.post(_url(datos_pago["est_100"].id), headers=_headers(app, datos_pago["u_pac"]),
+                       json={"cantidad_cuotas": 12, "codigo_cupon": CODIGO_CUPON})
+
+    assert resp.status_code == 422
+    assert resp.get_json()["code"] == "CANTIDAD_CUOTAS_INVALIDA"
     assert _contar(session, Pago) == 0
     assert _contar(session, Cuota) == 0
     assert clientes_externos["checkout"].llamadas == []

@@ -5,7 +5,7 @@ import calendar
 import logging
 from collections.abc import Callable
 from datetime import date, datetime
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 from uuid import uuid4
 
@@ -63,8 +63,16 @@ def _sumar_meses(base: date, meses: int) -> date:
 
 
 def _armar_plan_cuotas(monto_neto: Decimal, cantidad: int, hoy: date) -> list[tuple[int, Decimal, date]]:
-    """N montos que suman exacto monto_neto; el ajuste de centavos va en la cuota 1."""
-    base = (monto_neto / cantidad).quantize(CENTAVO, rounding=ROUND_HALF_UP)
+    """N montos que suman exacto monto_neto; el ajuste de centavos va en la cuota 1.
+
+    `base` se redondea hacia abajo para que la cuota 1 nunca quede negativa ni menor que las demas.
+    """
+    base = (monto_neto / cantidad).quantize(CENTAVO, rounding=ROUND_DOWN)
+    if base <= 0:
+        raise ErrorDatosInvalidos(
+            "El monto a pagar es demasiado bajo para esa cantidad de cuotas.",
+            codigo="CANTIDAD_CUOTAS_INVALIDA",
+        )
     primera = monto_neto - base * (cantidad - 1)
     plan = [(1, primera, hoy)]
     plan += [(numero, base, _sumar_meses(hoy, numero - 1)) for numero in range(2, cantidad + 1)]
@@ -424,6 +432,7 @@ class EconomiaService:
             or cupon.usado
             or cupon.paciente_id != estudio.paciente_id
             or (cupon.vigente_hasta is not None and cupon.vigente_hasta < datetime.now())
+            or EconomiaRepo.existe_pago_vigente_con_cupon(cupon.id, estudio.presupuesto.id)
         ):
             raise _error_cupon()
         cliente = cls._resolver_cliente("CUPONES_CLIENT", CuponesClient)

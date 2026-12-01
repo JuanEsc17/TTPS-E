@@ -97,6 +97,14 @@ export default function RetornoPagoPage({ sesion }) {
                 Tu pago está en proceso. Cuando MercadoPago lo apruebe, te vamos a avisar y vas a poder sacar turno.
             </section>
         );
+    } else if (!statusMp) {
+        // Entrada directa sin datos de MercadoPago: no se afirma nada sobre el cobro
+        contenido = (
+            <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+                <p className="text-sm text-slate-600">No hay información de un pago reciente para mostrar.</p>
+                <Link to={rutaPago} className={`${BOTON_PRIMARIO} mt-4`}>Ver estado del pago</Link>
+            </section>
+        );
     } else {
         contenido = (
             <section className="rounded-2xl border border-red-200 bg-white p-6 shadow-xs">
