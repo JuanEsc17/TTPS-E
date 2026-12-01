@@ -23,6 +23,7 @@ from src.clients.exceptions import (
     ClienteConexionError,
     ClienteError,
     ClienteServicioError,
+    ClienteValidacionError,
 )
 from src.core.models import (
     Aviso,
@@ -105,6 +106,7 @@ class _CuponesApiFake:
 
     def __init__(self):
         self.vigentes: list[str] = []
+        self.vencidos: list[str] = []
         self.error_listar: Exception | None = None
         self.error_canje: Exception | None = None
         self.consultas: list[dict] = []
@@ -114,8 +116,14 @@ class _CuponesApiFake:
         self.consultas.append({"estado": estado, "medico_id": medico_id, "gerente_id": gerente_id})
         if self.error_listar:
             raise self.error_listar
-        items = [{"codigo_cupon": c, "codigo": c} for c in self.vigentes]
-        return {"items": items, "total": len(items), "limit": limit, "offset": offset}
+        if estado != "paciente":
+            return {"items": [], "total": 0, "limit": limit, "offset": offset}
+        items = [{"codigo_cupon": c, "estado": "paciente"} for c in self.vigentes]
+        items += [
+            {"codigo_cupon": c, "estado": "paciente", "fecha_vencimiento": "2020-01-01T00:00:00"}
+            for c in self.vencidos
+        ]
+        return {"items": items[offset:offset + limit], "total": len(items), "limit": limit, "offset": offset}
 
     def canjear_cupon(self, paciente_id, codigo):
         self.canjes.append({"paciente_id": str(paciente_id), "codigo": codigo})
@@ -887,3 +895,37 @@ def test_tc13b_resumen_estudio_inexistente(app, client, datos_pago):
     resp = client.get(_url_resumen(99999), headers=_headers(app, datos_pago["u_pac"]))
     assert resp.status_code == 404
     assert resp.get_json()["code"] == "ESTUDIO_NO_ENCONTRADO"
+
+# ---------------------------------------------------------------------------
+# v2.3: vigencia con fecha de la API y canje rechazado por negocio
+# ---------------------------------------------------------------------------
+
+def test_tc18_cupon_vencido_segun_la_api(app, client, session, datos_pago, crear_cupon,
+                                         clientes_externos):
+    """El cupón local está vigente, pero la API informa una fecha de vencimiento pasada."""
+    crear_cupon(en_api=False)
+    clientes_externos["cupones"].vencidos.append(CODIGO_CUPON)
+
+    resp = client.post(_url(datos_pago["est_500"].id), headers=_headers(app, datos_pago["u_pac"]),
+                       json={"cantidad_cuotas": 1, "codigo_cupon": CODIGO_CUPON})
+
+    assert resp.status_code == 422
+    assert resp.get_json()["code"] == "CUPON_INVALIDO_O_VENCIDO"
+    assert clientes_externos["cupones"].consultas[0]["estado"] == "paciente"
+    assert _contar(session, Pago) == 0
+
+
+def test_tc17_canje_rechazado_por_la_api_no_frena_la_confirmacion(session, datos_pago, crear_cupon,
+                                                                  clientes_externos, caplog):
+    """409 'ya canjeado': alerta y sigue (el pago ya se cobró en MercadoPago)."""
+    cupon = crear_cupon()
+    pago, cuotas = _crear_pago(session, datos_pago["est_500"], estado=EstadoPago.PAGADO,
+                               estados_cuotas=[EstadoCuota.PAGADA], cupon=cupon)
+    clientes_externos["cupones"].error_canje = ClienteValidacionError("ya canjeado", codigo_http=409)
+
+    EconomiaService.confirmar_primera_cuota(pago, cuotas[0])
+    session.flush()
+
+    assert session.get(Cupon, cupon.id).usado is True
+    assert "VOUCHER_DESYNC_ALERT" in caplog.text
+    assert {CanalAviso.APP, CanalAviso.MAIL} <= _canales_avisos(session, datos_pago["u_pac"].id)
