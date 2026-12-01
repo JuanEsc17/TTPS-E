@@ -26,7 +26,7 @@ from .clinica import (
     Variante,
 )
 from .configuracion import Configuracion
-from .economia import Autorizacion, Cupon, Demanda, ObraSocial, Pago, Presupuesto
+from .economia import Autorizacion, Cuota, Cupon, Demanda, ObraSocial, Pago, Presupuesto
 from .enums import (
     CanalAviso,
     ClasificacionVariante,
@@ -42,8 +42,11 @@ from .enums import (
     TipoAccionAuditoria,
     TipoAnalisis,
     TipoPago,
+    EstadoCuota,
+    EstadoPago,
+    MedioPago,
 )
-from .estudios import Estudio, EstudioGen
+from .estudios import Estudio, EstudioFamiliarVinculado, EstudioGen
 from .logistica import (
     Muestra,
     OrdenDelDia,
@@ -51,7 +54,14 @@ from .logistica import (
     PosicionTransporte,
     SampleSet,
 )
-from .perfiles import Especialidad, Medico, MedicoEspecialidad, Paciente, Transportista
+from .perfiles import (
+    Especialidad,
+    Medico,
+    MedicoEspecialidad,
+    Paciente,
+    PacienteMedicoAutorizado,
+    Transportista,
+)
 from .reglas import (
     GENES_INCLUIDOS,
     MAX_AUSENCIAS,
@@ -91,6 +101,7 @@ __all__ = [
     "EstadoSampleSet",
     "EstrategiaCDSS",
     "Estudio",
+    "EstudioFamiliarVinculado",
     "EstudioGen",
     "Familiar",
     "FamiliarSintoma",
@@ -104,6 +115,7 @@ __all__ = [
     "OrdenDelDiaParada",
     "OrigenGen",
     "Paciente",
+    "PacienteMedicoAutorizado",
     "PacienteSintoma",
     "Pago",
     "Patologia",
@@ -129,4 +141,8 @@ __all__ = [
     "calcular_positivo",
     "calcular_precio",
     "sumar_un_anio",
+    "Cuota",
+    "EstadoCuota",
+    "EstadoPago",
+    "MedioPago",
 ]

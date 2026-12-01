@@ -33,7 +33,7 @@ from src.core.models import (
     Variante,
     calcular_conclusion_diagnostica,
 )
-from src.core.repos import auditoria_repo, bioinformatica_repo
+from src.core.repos import auditoria_repo, bioinformatica_repo, paciente_repo
 from src.core.services import almacenamiento_service, auditoria_service
 from src.core.services.excepciones import ErrorDominio
 from src.core.services.formato_correo import asunto_correo, formatear_correo
@@ -43,6 +43,8 @@ from src.core.services.turno_service import TurnoService
 logger = logging.getLogger(__name__)
 _EMAIL_CLIENT_ORIGINAL = EmailClient
 _PATRON_ESTUDIO_AVISO = re.compile(r"estudio #(\d+)(?!\d)", re.IGNORECASE)
+_PATRON_TURNO_AVISO = re.compile(r"turno #(\d+)(?!\d)", re.IGNORECASE)
+_PATRON_SAMPLE_SET_AVISO = re.compile(r"sampleset #(\d+)(?!\d)", re.IGNORECASE)
 _ROLES_PERMITIDOS_RESULTADO = frozenset(
     {Rol.PACIENTE, Rol.MEDICO, Rol.GERENTE_MEDICO, Rol.BIOINFORMATICO}
 )
@@ -422,9 +424,12 @@ def _verificar_acceso_resultado(estudio: Estudio, usuario: Usuario) -> None:
         if estudio.medico is not None and estudio.medico.usuario_id == usuario.id:
             return
         medico = bioinformatica_repo.buscar_medico_por_usuario_id(usuario.id)
-        if medico is not None and any(a.solicitado_por_id == medico.id for a in estudio.analisis):
+        if medico is not None and (
+            any(a.solicitado_por_id == medico.id for a in estudio.analisis)
+            or paciente_repo.medico_tiene_autorizacion_activa(estudio.paciente_id, medico.id)
+        ):
             return
-        # shortcut: pacientes_medicos_autorizados (Escenario 40) y estudios_familiares_vinculados (Escenario 41) aun no existen en models/; extender aqui al implementarlos
+        # shortcut: estudios_familiares_vinculados (Escenario 41) aun no existe en models/; extender aqui al implementarlo
         _denegar_acceso_resultado(estudio.id, usuario)
     _denegar_acceso_resultado(estudio.id, usuario)
 
@@ -775,6 +780,16 @@ def _extraer_estudio_id_aviso(mensaje: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def _extraer_turno_id_aviso(mensaje: str) -> int | None:
+    match = _PATRON_TURNO_AVISO.search(mensaje or "")
+    return int(match.group(1)) if match else None
+
+
+def _extraer_sample_set_id_aviso(mensaje: str) -> int | None:
+    match = _PATRON_SAMPLE_SET_AVISO.search(mensaje or "")
+    return int(match.group(1)) if match else None
+
+
 def listar_avisos_usuario(
     *,
     usuario: Usuario,
@@ -808,6 +823,8 @@ def listar_avisos_usuario(
                 "enviado_en": a.enviado_en.isoformat() if a.enviado_en else None,
                 "created_at": a.created_at.isoformat() if a.created_at else None,
                 "estudio_id": _extraer_estudio_id_aviso(a.mensaje),
+                "turno_id": _extraer_turno_id_aviso(a.mensaje),
+                "sample_set_id": _extraer_sample_set_id_aviso(a.mensaje),
             }
             for a in avisos
         ],
