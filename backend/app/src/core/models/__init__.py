@@ -26,7 +26,7 @@ from .clinica import (
     Variante,
 )
 from .configuracion import Configuracion
-from .economia import Autorizacion, Cupon, Demanda, ObraSocial, Pago, Presupuesto
+from .economia import Autorizacion, Cuota, Cupon, Demanda, ObraSocial, Pago, Presupuesto
 from .enums import (
     CanalAviso,
     ClasificacionVariante,
@@ -42,6 +42,9 @@ from .enums import (
     TipoAccionAuditoria,
     TipoAnalisis,
     TipoPago,
+    EstadoCuota,
+    EstadoPago,
+    MedioPago,
 )
 from .estudios import Estudio, EstudioFamiliarVinculado, EstudioGen
 from .logistica import (
@@ -138,4 +141,8 @@ __all__ = [
     "calcular_positivo",
     "calcular_precio",
     "sumar_un_anio",
+    "Cuota",
+    "EstadoCuota",
+    "EstadoPago",
+    "MedioPago",
 ]
