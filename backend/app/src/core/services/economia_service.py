@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import calendar
 import logging
+from collections.abc import Callable
 from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
-from typing import Any, Callable
+from typing import Any
 from uuid import uuid4
 
 from flask import current_app, has_app_context
@@ -82,6 +83,15 @@ def _cupones_caida() -> ErrorDominio:
         "La API de cupones no está disponible. Intente nuevamente.",
         codigo="CUPONES_API_UNAVAILABLE", http_status=502, reintentable=True,
     )
+    
+def _serializar_cuota(cuota: Cuota) -> dict[str, Any]:
+    return {
+        "cuota_id": cuota.id,
+        "numero_cuota": cuota.numero_cuota,
+        "monto_usd": _usd(cuota.monto_usd),
+        "fecha_vencimiento": cuota.fecha_vencimiento.isoformat(),
+        "estado": cuota.estado.value,
+    }
 
 class EconomiaService:
     """Coordina la emision del presupuesto: calculo, obra social, aviso y mail."""
@@ -611,14 +621,39 @@ class EconomiaService:
             "monto_neto_usd": _usd(pago.monto_usd),
             "mp_preference_id": pago.mp_preference_id,
             "init_point": init_point,
-            "cuotas": [
+            "cuotas": [_serializar_cuota(c) for c in cuotas],
+        }
+    @classmethod
+    def obtener_resumen_pago(cls, *, estudio_id: int, usuario_actual_id: int) -> dict[str, Any]:
+        """Handoff 3: monto, maximo de cuotas y pago vigente para la pantalla del Paciente."""
+        estudio = EconomiaRepo.obtener_estudio(estudio_id)
+        if estudio is None:
+            raise ErrorNoEncontrado(f"El estudio #{estudio_id} no existe.",
+                                    codigo="ESTUDIO_NO_ENCONTRADO")
+        if estudio.paciente.usuario_id != usuario_actual_id:
+            raise ErrorSinPermiso("No es titular de este estudio.", codigo="FORBIDDEN_NOT_OWNER")
+
+        presupuesto = estudio.presupuesto
+        pago = EconomiaRepo.obtener_pago_vigente(presupuesto.id) if presupuesto else None
+        confirmado = pago is not None and pago.estado in (EstadoPago.PAGADO, EstadoPago.PARCIAL)
+        return {
+            "estudio_id": estudio.id,
+            "estado_estudio": estudio.estado.value,
+            "presupuesto": (
+                {"presupuesto_id": presupuesto.id, "monto_total_usd": _usd(presupuesto.monto_total_usd)}
+                if presupuesto else None
+            ),
+            "cuotas_maximas": cls._cuotas_maximas(),
+            "pago_vigente": (
                 {
-                    "cuota_id": c.id,
-                    "numero_cuota": c.numero_cuota,
-                    "monto_usd": _usd(c.monto_usd),
-                    "fecha_vencimiento": c.fecha_vencimiento.isoformat(),
-                    "estado": c.estado.value,
+                    "pago_id": pago.id,
+                    "estado": pago.estado.value,
+                    "cantidad_cuotas": pago.cantidad_cuotas,
+                    "descuento_cupon_usd": _usd(pago.descuento_cupon_usd),
+                    "monto_neto_usd": _usd(pago.monto_usd),
+                    "cuotas": [_serializar_cuota(c) for c in pago.cuotas],
                 }
-                for c in cuotas
-            ],
+                if pago else None
+            ),
+            "habilitado_sacar_turno": confirmado,
         }

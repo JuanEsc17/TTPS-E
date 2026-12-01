@@ -8,8 +8,20 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import contains_eager, joinedload
 from src.core.database import db
 from src.core.models.configuracion import Configuracion
-from src.core.models.economia import Autorizacion, Cuota, Cupon, ObraSocial, Pago, Presupuesto
-from src.core.models.enums import CanalAviso, EstadoCuota, EstadoEstudio, ResultadoAutorizacion
+from src.core.models.economia import (
+    Autorizacion,
+    Cuota,
+    Cupon,
+    ObraSocial,
+    Pago,
+    Presupuesto,
+)
+from src.core.models.enums import (
+    CanalAviso,
+    EstadoCuota,
+    EstadoEstudio,
+    ResultadoAutorizacion,
+)
 from src.core.models.estudios import Estudio, EstudioGen
 from src.core.models.perfiles import Medico, Paciente
 from src.core.models.usuarios import Aviso
@@ -142,6 +154,21 @@ class EconomiaRepo:
         db.session.add_all(cuotas)
         db.session.flush()
         return cuotas
+
+    @staticmethod
+    def obtener_estudio(estudio_id: int) -> Estudio | None:
+        """Lectura sin bloqueo (para consultas)."""
+        return db.session.get(Estudio, estudio_id)
+
+    @staticmethod
+    def obtener_pago_vigente(presupuesto_id: int) -> Pago | None:
+        """Ultimo pago no anulado del presupuesto, sin bloqueo (para consultas)."""
+        stmt = (
+            select(Pago)
+            .where(Pago.presupuesto_id == presupuesto_id, Pago.anulado.is_(False))
+            .order_by(Pago.id.desc())
+        )
+        return db.session.scalars(stmt).first()
 
     @staticmethod
     def guardar_cambios() -> None:

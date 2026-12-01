@@ -759,3 +759,71 @@ def test_tc14_solo_pago_confirmado_habilita_turno(session, datos_pago, estado, h
     session.expire_all()
     estudio = session.get(Estudio, est.id)
     assert TurnoService.estudio_admite_nuevo_turno(estudio) is habilitado
+
+# ---------------------------------------------------------------------------
+# GET /pago: resumen para la pantalla del paciente (Handoff 3)
+# ---------------------------------------------------------------------------
+
+def _url_resumen(estudio_id: int) -> str:
+    return f"/api/v1/estudios/{estudio_id}/pago"
+
+
+def test_tc11_resumen_sin_pago(app, client, datos_pago):
+    est = datos_pago["est_500"]
+
+    resp = client.get(_url_resumen(est.id), headers=_headers(app, datos_pago["u_pac"]))
+
+    assert resp.status_code == 200
+    assert resp.headers["Cache-Control"] == "private, no-store"
+    data = resp.get_json()["data"]
+    assert data["estudio_id"] == est.id
+    assert data["estado_estudio"] == "Creado"
+    assert data["presupuesto"] == {"presupuesto_id": est.presupuesto.id, "monto_total_usd": "500.00"}
+    assert data["cuotas_maximas"] == 12
+    assert data["pago_vigente"] is None
+    assert data["habilitado_sacar_turno"] is False
+
+
+def test_tc11b_resumen_sin_presupuesto(app, client, datos_pago):
+    est = datos_pago["est_sin_presupuesto"]
+
+    resp = client.get(_url_resumen(est.id), headers=_headers(app, datos_pago["u_pac"]))
+
+    assert resp.status_code == 200
+    data = resp.get_json()["data"]
+    assert data["presupuesto"] is None
+    assert data["pago_vigente"] is None
+
+
+def test_tc12_resumen_con_pago_vigente(app, client, session, datos_pago):
+    est = datos_pago["est_500"]
+    _crear_pago(session, est, estado=EstadoPago.PENDIENTE,
+                estados_cuotas=[EstadoCuota.ANULADA] * 2, anulado=True)
+    pago, _ = _crear_pago(session, est, estado=EstadoPago.PARCIAL,
+                          estados_cuotas=[EstadoCuota.PAGADA, EstadoCuota.PENDIENTE])
+
+    resp = client.get(_url_resumen(est.id), headers=_headers(app, datos_pago["u_pac"]))
+
+    assert resp.status_code == 200
+    data = resp.get_json()["data"]
+    vigente = data["pago_vigente"]
+    assert vigente["pago_id"] == pago.id
+    assert vigente["estado"] == "parcial"
+    assert vigente["cantidad_cuotas"] == 2
+    assert vigente["monto_neto_usd"] == "500.00"
+    assert [c["estado"] for c in vigente["cuotas"]] == ["pagada", "pendiente"]
+    assert data["habilitado_sacar_turno"] is True
+
+
+@pytest.mark.parametrize("clave_usuario", ["u_pac2", "u_med"])
+def test_tc13_resumen_ajeno(app, client, datos_pago, clave_usuario):
+    resp = client.get(_url_resumen(datos_pago["est_500"].id),
+                      headers=_headers(app, datos_pago[clave_usuario]))
+    assert resp.status_code == 403
+    assert resp.get_json()["code"] == "FORBIDDEN_NOT_OWNER"
+
+
+def test_tc13b_resumen_estudio_inexistente(app, client, datos_pago):
+    resp = client.get(_url_resumen(99999), headers=_headers(app, datos_pago["u_pac"]))
+    assert resp.status_code == 404
+    assert resp.get_json()["code"] == "ESTUDIO_NO_ENCONTRADO"
