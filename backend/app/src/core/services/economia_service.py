@@ -13,6 +13,7 @@ from flask import current_app, has_app_context
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from src.clients import ClienteError, EmailClient, ObraSocialClient
 from src.clients.cupones_client import CuponesClient
+from src.clients.exceptions import ClienteValidacionError
 from src.core.models.economia import Cuota, Cupon, ObraSocial, Pago, Presupuesto
 from src.core.models.enums import (
     CanalAviso,
@@ -402,6 +403,21 @@ class EconomiaService:
                            CUOTAS_MAXIMAS_DEFAULT)
             return CUOTAS_MAXIMAS_DEFAULT
 
+    @staticmethod
+    def _item_cupon_vigente(item: dict[str, Any], codigo: str) -> bool:
+        """El ítem es el cupón buscado y no está vencido según la API."""
+        if str(item.get("codigo_cupon") or item.get("codigo")) != codigo:
+            return False
+        vence = item.get("fecha_vencimiento") or item.get("vencimiento") or item.get("vigente_hasta")
+        if not vence:
+            return True
+        try:
+            vencimiento = datetime.fromisoformat(str(vence)).replace(tzinfo=None)
+            return vencimiento >= datetime.now()
+        except ValueError:
+            logger.warning("[economia_service] STEP 2 fecha de vencimiento ilegible en la API de cupones")
+            return True
+
     @classmethod
     def _cupon_vigente_en_api(cls, cliente: Any, codigo: str) -> bool:
         """Consulta de solo lectura: NO consume el cupon (eso pasa en confirmar_primera_cuota)."""
@@ -410,7 +426,7 @@ class EconomiaService:
             respuesta = None
             for intento in range(REINTENTOS_API_CUPONES + 1):
                 try:
-                    respuesta = cliente.listar_cupones(limit=limite, offset=offset)
+                    respuesta = cliente.listar_cupones(estado="paciente", limit=limite, offset=offset)
                     break
                 except (ClienteError, OSError) as exc:
                     logger.warning("[economia_service] STEP 2 API cupones fallo intento=%s: %s",
@@ -418,7 +434,7 @@ class EconomiaService:
             if respuesta is None:
                 raise _cupones_caida()
             items = respuesta.get("items", []) if isinstance(respuesta, dict) else []
-            if any(str(i.get("codigo_cupon") or i.get("codigo")) == codigo for i in items):
+            if any(cls._item_cupon_vigente(i, codigo) for i in items):
                 return True
             offset += limite
             if not items or offset >= int(respuesta.get("total", 0)):
@@ -561,7 +577,14 @@ class EconomiaService:
                 cupon.usado_en = datetime.now()
                 cliente = cls._resolver_cliente("CUPONES_CLIENT", CuponesClient)
                 if cliente is not None:
-                    cliente.canjear_cupon(paciente_id=str(paciente.id), codigo=cupon.codigo)
+                    try:
+                        cliente.canjear_cupon(paciente_id=str(paciente.id), codigo=cupon.codigo)
+                    except ClienteValidacionError as exc:
+                        # Error de negocio (400/404/409): el pago ya se cobró; alertar y seguir.
+                        logger.critical(
+                            "[economia_service] VOUCHER_DESYNC_ALERT pago_id=%s cupon_id=%s http=%s",
+                            pago.id, cupon.id, exc.codigo_http,
+                        )
 
         # 2. Reiniciar ausencias de un ciclo perdido
         ausencias_reiniciadas = estudio.ausencias > 0
