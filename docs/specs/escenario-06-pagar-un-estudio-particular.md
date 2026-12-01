@@ -1,5 +1,5 @@
 # WORKFLOW: Escenario 6 – Pagar un estudio particular
-**Versión**: 2.1
+**Versión**: 2.2
 **Fecha**: 2026-11-30
 **Autor**: Workflow Architect
 **Estado**: Approved
@@ -80,6 +80,7 @@
 **Output on FAILURE**:
   - `FAILURE(forbidden)`: No es `Rol.PACIENTE` o no es titular -> `return 403 Forbidden` (`code: "FORBIDDEN_NOT_OWNER"`).
   - `FAILURE(not_found)`: `estudio_id` inexistente -> `return 404 Not Found` (`code: "ESTUDIO_NO_ENCONTRADO"`).
+  - `FAILURE(invalid_state)`: El `Estudio` no está en `Creado` -> `return 409 Conflict` (`code: "ESTADO_ESTUDIO_INVALIDO"`).
   - `FAILURE(validation_error)`: Sin `Presupuesto` (`SIN_PRESUPUESTO`) o `cantidad_cuotas` fuera del rango permitido (`CANTIDAD_CUOTAS_INVALIDA`) -> `return 422 Unprocessable Entity`.
   - `FAILURE(conflict)`: Ya existe un `Pago` activo confirmado (`PAGADO` o `PARCIAL` con `anulado == False`) -> `return 409 Conflict` (`code: "PAGO_YA_REGISTRADO"`).
 
@@ -113,7 +114,7 @@
   - **Customer/Actor (`Paciente`) sees**: Resumen del plan (`N` cuotas de `$X`, vencimientos y descuento aplicado).
   - **Operator (`Administrativo`) sees**: Sin plan definitivo aún.
   - **Database**: Lectura de `cupones`.
-  - **Logs**: `[economia_service] STEP 2 plan_calculado monto_neto=<monto> cuotas=<n> cupon=<cod>`
+  - **Logs**: `[economia_service] STEP 2 plan_calculado monto_neto=<monto> cuotas=<n> cupon_id=<id|none>`
 
 ---
 
@@ -245,6 +246,33 @@ Transiciones por webhook (especificadas en el Escenario 38, STEP 3):
 
 *El webhook de `MercadoPago` y el contrato de `MercadoPagoClient` se especifican en el Escenario 38.*
 
+### 3. Frontend Paciente -> Backend (`GET /api/v1/estudios/{estudio_id}/pago`)
+Resumen para la pantalla de pago: monto a abonar, máximo de cuotas y pago vigente. Solo lectura, sin bloqueo de filas. Solo para el `Paciente` titular. Responde con `Cache-Control: private, no-store`.
+
+**Success response** (`200 OK`):
+```json
+{
+  "ok": true,
+  "data": {
+    "estudio_id": 101,
+    "estado_estudio": "Creado",
+    "presupuesto": { "presupuesto_id": 33, "monto_total_usd": "560.00" },
+    "cuotas_maximas": 12,
+    "pago_vigente": {
+      "pago_id": 104, "estado": "parcial", "cantidad_cuotas": 3,
+      "descuento_cupon_usd": "112.00", "monto_neto_usd": "448.00",
+      "cuotas": [ { "cuota_id": 201, "numero_cuota": 1, "monto_usd": "149.34", "fecha_vencimiento": "2026-11-17", "estado": "pagada" } ]
+    },
+    "habilitado_sacar_turno": true
+  }
+}
+```
+*(`presupuesto = null` si todavía no fue emitido; `pago_vigente = null` si no hay `Pago` con `anulado == False`. `habilitado_sacar_turno` es `true` solo con `pago_vigente.estado in (pagado, parcial)`.)*
+
+**Failure response**: `401` sin sesión; `403 FORBIDDEN_NOT_OWNER` si no es `Rol.PACIENTE` o no es titular; `404 ESTUDIO_NO_ENCONTRADO`.
+
+### 4. MercadoPago -> Frontend (retorno del checkout)
+Las `back_urls` que arma el Escenario 38 apuntan a `/paciente/estudios/{estudio_id}/pago/retorno`. El frontend **no confía** en el `status` del query string: consulta el Handoff 3 hasta ver el `Pago` confirmado por el webhook.
 ---
 
 ## Cleanup Inventory
@@ -283,6 +311,10 @@ Transiciones por webhook (especificadas en el Escenario 38, STEP 3):
 | **TC-08: `confirmar_primera_cuota` con cupón** | Invocación directa con `pago.cupon_id` informado. | `cupon.usado = True`, `usado_en` seteado, `canjear_cupon` llamado una vez; `Aviso` creado. |
 | **TC-09: `confirmar_primera_cuota` tras 5 ausencias** | Invocación para un estudio con `ausencias == 5` y pago previo `anulado == True`. | `estudio.ausencias = 0` y fila nueva en `registro_modificaciones`. |
 | **TC-10: Falla el canje del cupón en STEP 4** | `canjear_cupon` lanza error transitorio. | Se propaga (el webhook del Escenario 38 hace rollback y responde `503`); `cupon.usado` sigue `False` localmente. |
+| **TC-11: Resumen sin pago** | `GET /api/v1/estudios/{id}/pago` del titular, con presupuesto y sin pago. | `200`; monto del presupuesto, `cuotas_maximas = 12`, `pago_vigente = null`, no habilitado. |
+| **TC-12: Resumen con pago vigente** | Ídem con un `Pago(PARCIAL)` y un pago anulado previo. | Devuelve solo el pago no anulado con sus cuotas; `habilitado_sacar_turno = true`. |
+| **TC-13: Resumen ajeno** | Otro paciente o un médico. | `403 FORBIDDEN_NOT_OWNER`; estudio inexistente `404`. |
+| **TC-14: Solo un pago confirmado habilita el turno** | `Pago` en `PENDIENTE`/`RECHAZADO` vs `PARCIAL`/`PAGADO`. | Solo `PARCIAL` y `PAGADO` habilitan `Sacar turno`. |
 
 *Los casos de webhook (approved/rejected, idempotencia, firma inválida) están en el Escenario 38.*
 
@@ -306,3 +338,4 @@ Transiciones por webhook (especificadas en el Escenario 38, STEP 3):
 | 2026-10-28 | Especificación inicial (v1.0) para pago simulado único. | Marcada como `Approved`. |
 | 2026-11-17 | Actualizada a v2.0 para soporte de cuotas vía `MercadoPago`, webhooks idempotentes y registro de auditoría en `registro_modificaciones`. | Actualizada y alineada con `ADR-001` y `DER.md`. |
 | 2026-11-30 | Webhook, preferencia y reglas de `Pago.estado` duplicadas con el Escenario 38, con contradicción en el rechazo (RC-3). | v2.1: toda la integración con `MercadoPago` pasa al Escenario 38 ([ADR-005](../ADRs/ADR-005-frontera-mercadopago-escenarios-06-38.md)). STEP 3 invoca `generar_checkout_cuota`; STEP 4 pasa a ser `confirmar_primera_cuota`. Este escenario queda como dueño de la migración. Test cases de webhook movidos al 38. |
+| 2026-12-01 | Frontend necesita el monto antes de pagar; checkout abandonado habilitaba el turno; código de cupón en logs. | v2.2: Handoff 3 (`GET .../pago`) y 4 (retorno MP), `ESTADO_ESTUDIO_INVALIDO`, log con `cupon_id`, TC-11 a TC-14. Regla de habilitación de turno exige `PAGADO`/`PARCIAL`. |
