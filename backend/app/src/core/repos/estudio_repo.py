@@ -1,9 +1,13 @@
 """Repositorio de acceso a datos para estudios de exoma y genes."""
-from sqlalchemy import or_, select
+import re
+from datetime import date, datetime
+
+from sqlalchemy import exists, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import selectinload
 from src.core.database import db
 from src.core.models import (
+    Analisis,
     Aviso,
     CanalAviso,
     EntidadAuditable,
@@ -13,9 +17,11 @@ from src.core.models import (
     EstudioGen,
     Familiar,
     Gen,
+    Medico,
     ObraSocial,
     OrigenGen,
     Paciente,
+    PacienteMedicoAutorizado,
     Rol,
     TipoAccionAuditoria,
     Usuario,
@@ -373,3 +379,125 @@ def buscar_vinculo_estudio(
         )
     )
     return db.session.scalar(stmt)
+
+
+def _opciones_seguimiento_vus():
+    return (
+        selectinload(Estudio.paciente).selectinload(Paciente.usuario),
+        selectinload(Estudio.medico).selectinload(Medico.usuario),
+        selectinload(Estudio.patologia_sospechada),
+        selectinload(Estudio.analisis).selectinload(Analisis.resultado),
+    )
+
+
+def listar_estudios_seguimiento_vus(
+    *,
+    paciente_id: int | None = None,
+    medico_id: int | None = None,
+    desde: date | None = None,
+    hasta: date | None = None,
+    fecha_min_exclusiva: date | None = None,
+    fecha_max_inclusiva: date | None = None,
+) -> list[Estudio]:
+    """Consulta estudios con fecha_reevaluacion_vus usando idx_estudios_reevaluacion_vus."""
+    stmt = (
+        select(Estudio)
+        .options(*_opciones_seguimiento_vus())
+        .where(Estudio.fecha_reevaluacion_vus.is_not(None))
+    )
+    if paciente_id is not None:
+        stmt = stmt.where(Estudio.paciente_id == paciente_id)
+    if medico_id is not None:
+        stmt = stmt.where(
+            (Estudio.medico_id == medico_id)
+            | exists(
+                select(1).where(
+                    PacienteMedicoAutorizado.paciente_id == Estudio.paciente_id,
+                    PacienteMedicoAutorizado.medico_id == medico_id,
+                    PacienteMedicoAutorizado.activa,
+                )
+            )
+        )
+    if desde is not None:
+        stmt = stmt.where(Estudio.fecha_reevaluacion_vus >= desde)
+    if hasta is not None:
+        stmt = stmt.where(Estudio.fecha_reevaluacion_vus <= hasta)
+    if fecha_min_exclusiva is not None:
+        stmt = stmt.where(Estudio.fecha_reevaluacion_vus > fecha_min_exclusiva)
+    if fecha_max_inclusiva is not None:
+        stmt = stmt.where(Estudio.fecha_reevaluacion_vus <= fecha_max_inclusiva)
+
+    stmt = stmt.order_by(Estudio.fecha_reevaluacion_vus.asc(), Estudio.id.asc())
+    return list(db.session.scalars(stmt).all())
+
+
+def listar_ids_estudios_vus_elegibles(fecha_limite: date) -> list[int]:
+    """Devuelve IDs de estudios en Resultado cargado con reevaluacion VUS <= fecha_limite."""
+    stmt = (
+        select(Estudio.id)
+        .where(
+            Estudio.fecha_reevaluacion_vus.is_not(None),
+            Estudio.estado == EstadoEstudio.RESULTADO_CARGADO,
+            Estudio.fecha_reevaluacion_vus <= fecha_limite,
+        )
+        .order_by(Estudio.fecha_reevaluacion_vus.asc(), Estudio.id.asc())
+    )
+    return list(db.session.scalars(stmt).all())
+
+
+def buscar_estudio_vus_para_recordatorio(
+    estudio_id: int,
+    *,
+    bloquear: bool = False,
+) -> Estudio | None:
+    """Carga un estudio VUS con sus relaciones para evaluar y emitir recordatorios."""
+    stmt = (
+        select(Estudio)
+        .options(*_opciones_seguimiento_vus())
+        .where(Estudio.id == estudio_id)
+    )
+    if bloquear:
+        stmt = stmt.with_for_update()
+    return db.session.scalar(stmt)
+
+
+def existe_estudio_posterior_misma_patologia(
+    *,
+    estudio_id: int,
+    paciente_id: int,
+    patologia_id: int,
+    referencia_dt: datetime,
+) -> bool:
+    """Indica si el paciente ya inicio otro estudio para la misma patologia tras el resultado VUS."""
+    stmt = select(
+        exists().where(
+            Estudio.id != estudio_id,
+            Estudio.paciente_id == paciente_id,
+            Estudio.patologia_sospechada_id == patologia_id,
+            (Estudio.created_at > referencia_dt)
+            | ((Estudio.created_at == referencia_dt) & (Estudio.id > estudio_id)),
+        )
+    )
+    return bool(db.session.scalar(stmt))
+
+
+def listar_avisos_recordatorio_vus(
+    *,
+    estudio_id: int,
+    marcador_hito: str,
+    fecha_iso: str,
+    usuarios_ids: list[int],
+) -> list[Aviso]:
+    """Busca avisos ya emitidos para un estudio, hito y fecha VUS exactos (idempotencia)."""
+    # shortcut: Aviso no tiene clave_idempotencia ni FK estudio_id; filtra por tokens exactos en mensaje hasta migrar esquema
+    if not usuarios_ids:
+        return []
+    token_estudio = f"estudio #{estudio_id}"
+    stmt = select(Aviso).where(
+        Aviso.usuario_id.in_(usuarios_ids),
+        Aviso.mensaje.ilike(f"%{token_estudio}%"),
+        Aviso.mensaje.contains(fecha_iso),
+        Aviso.mensaje.contains(marcador_hito),
+    )
+    patron_estudio = re.compile(rf"estudio #{estudio_id}(?!\d)", re.IGNORECASE)
+    return [a for a in db.session.scalars(stmt).all() if patron_estudio.search(a.mensaje)]

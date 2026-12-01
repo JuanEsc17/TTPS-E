@@ -120,6 +120,20 @@ def create_app(config: dict | None = None) -> Flask:
             f"Procesados: {resumen['total_procesados']} | "
             f"Errores: {len(resumen['errores'])}"
         )
+
+    @app.cli.command("procesar-recordatorios-vus")
+    def procesar_recordatorios_vus_cli() -> None:
+        """Ejecuta el cron diario de recordatorios preventivos (30d) y anuales por diagnostico VUS."""
+        from .core.services import estudio_service
+
+        resumen = estudio_service.procesar_recordatorios_vus()
+        print(
+            f"Estudios evaluados: {resumen['procesados']} | "
+            f"Preavisos 30d: {resumen['preaviso_30d']} | "
+            f"Cumplimientos anuales: {resumen['cumplimiento_anual']} | "
+            f"Avisos emitidos: {resumen['avisos_emitidos']} | "
+            f"Errores: {len(resumen['errores'])}"
+        )
     app.register_blueprint(admin_usuarios_bp)   
     
     return app

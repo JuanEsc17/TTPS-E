@@ -245,6 +245,13 @@ def preparar_resultado_en_transaccion(
         estudio.fecha_reevaluacion_vus = fecha_proximo_estudio
         fecha_vus_nueva = fecha_proximo_estudio.isoformat() if fecha_proximo_estudio else None
 
+        if diagnostico == ConclusionDiagnostica.VUS and fecha_proximo_estudio is not None:
+            motivo_auditoria = "Programación automática de nuevo estudio en 1 año por diagnóstico VUS"
+        elif fecha_vus_anterior is not None:
+            motivo_auditoria = "Resolución de diagnóstico VUS tras nuevo análisis"
+        else:
+            motivo_auditoria = "Carga de resultado bioinformatico"
+
         auditoria_service.registrar_modificacion(
             entidad_tipo=EntidadAuditable.ESTUDIO,
             entidad_id=estudio.id,
@@ -257,9 +264,15 @@ def preparar_resultado_en_transaccion(
                 "diagnostico": {"anterior": None, "nuevo": diagnostico.value},
                 "fecha_reevaluacion_vus": {"anterior": fecha_vus_anterior, "nuevo": fecha_vus_nueva},
             },
-            motivo="Carga de resultado bioinformatico",
+            motivo=motivo_auditoria,
             ip_origen=ip_origen,
         )
+        if diagnostico == ConclusionDiagnostica.VUS and fecha_proximo_estudio is not None:
+            logger.info(
+                "[resultado_service] STEP 1 vus_fecha_anual_guardada estudio_id=%s fecha=%s",
+                estudio.id,
+                fecha_vus_nueva,
+            )
 
         aviso_texto = (
             f"El resultado del estudio #{estudio.id} ya esta disponible (diagnostico: {diagnostico.value})."

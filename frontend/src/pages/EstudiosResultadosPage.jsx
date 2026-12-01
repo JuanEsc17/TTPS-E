@@ -82,6 +82,16 @@ export default function EstudiosResultadosPage({ sesion }) {
         };
     }, [estudios]);
 
+    const estudiosConVus = useMemo(
+        () =>
+            estudios
+                .filter((e) => e.tiene_resultado && e.fecha_reevaluacion_vus)
+                .sort((a, b) =>
+                    String(a.fecha_reevaluacion_vus).localeCompare(String(b.fecha_reevaluacion_vus))
+                ),
+        [estudios]
+    );
+
     const estudiosFiltrados = useMemo(() => {
         if (filtro === "con_resultado") return estudios.filter((e) => e.tiene_resultado);
         if (filtro === "en_curso") return estudios.filter((e) => !e.tiene_resultado);
@@ -167,6 +177,36 @@ export default function EstudiosResultadosPage({ sesion }) {
                         Cerrar
                     </button>
                 </div>
+            )}
+
+            {estudiosConVus.length > 0 && (
+                <section
+                    role="note"
+                    aria-label="Recordatorio de seguimiento anual VUS"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/90 px-4 py-3.5 text-xs text-amber-950 shadow-2xs"
+                >
+                    <div>
+                        <p className="font-semibold">
+                            Seguimiento anual por diagnóstico VUS programado
+                        </p>
+                        <p className="mt-0.5 text-amber-900">
+                            Próxima fecha sugerida para nuevo estudio / reevaluación:{" "}
+                            <strong className="font-mono">
+                                {formatearSoloFecha(estudiosConVus[0].fecha_reevaluacion_vus)}
+                            </strong>
+                            {estudiosConVus.length > 1
+                                ? ` (${estudiosConVus.length} estudios en seguimiento)`
+                                : ` (Estudio #${estudiosConVus[0].estudio_id})`}
+                            .
+                        </p>
+                    </div>
+                    <Link
+                        to="/seguimiento-vus"
+                        className="shrink-0 rounded-xl border border-amber-300 bg-white px-3.5 py-2 text-xs font-semibold text-amber-900 transition hover:bg-amber-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B4F8A]"
+                    >
+                        Ver seguimiento VUS →
+                    </Link>
+                </section>
             )}
 
             <section className="tarjeta-cristal">

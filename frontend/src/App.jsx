@@ -32,6 +32,7 @@ import HistoriaClinicaPacientePage from "./pages/HistoriaClinicaPacientePage";
 import CuponesGerenciaPage from "./pages/CuponesGerenciaPage";
 import PagarEstudioPage from "./pages/PagarEstudioPage";
 import RetornoPagoPage from "./pages/RetornoPagoPage";
+import SeguimientoVusPage from "./pages/SeguimientoVusPage";
 
 
 const RUTAS_INICIO = [
@@ -85,6 +86,7 @@ export default function App() {
           <Route path="/paciente/medicos-autorizados" element={<MedicosAutorizadosPacientePage sesion={sesion} />} />
           <Route path="/medico/estudios" element={<EstudiosMedicoPage sesion={sesion} />} />
           <Route path="/medico/estudios/nuevo" element={<AltaEstudioPage sesion={sesion} />} />
+          <Route path="/seguimiento-vus" element={<SeguimientoVusPage sesion={sesion} />} />
           <Route path="/estudios/:estudioId/resultado" element={<ResultadoEstudioPage sesion={sesion} />} />
           <Route path="/medico/pacientes" element={<PacientesMedicoPage sesion={sesion} />} />
           <Route path="/medico/pacientes/nuevo" element={<AltaPacientePage sesion={sesion} />} />

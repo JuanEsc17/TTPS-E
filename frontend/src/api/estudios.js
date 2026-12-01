@@ -69,3 +69,21 @@ export async function consultarEstudioFamiliarVinculadoRequest(token, estudioId,
     );
     return parseResponse(resp, "No se pudo consultar el detalle del estudio familiar vinculado.");
 }
+
+export async function consultarSeguimientoVusRequest(
+    token,
+    { desde = "", hasta = "", estadoPlazo = "", signal } = {}
+) {
+    const params = new URLSearchParams();
+    if (desde) params.set("desde", desde);
+    if (hasta) params.set("hasta", hasta);
+    if (estadoPlazo) params.set("estado_plazo", estadoPlazo);
+
+    const qs = params.toString();
+    const url = qs ? `/api/v1/estudios/seguimiento-vus?${qs}` : "/api/v1/estudios/seguimiento-vus";
+    const resp = await fetch(url, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal,
+    });
+    return parseResponse(resp, "No se pudo cargar la agenda de seguimiento VUS.");
+}

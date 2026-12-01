@@ -1,11 +1,38 @@
-"""Blueprint de estudios de exoma y consulta de genes (/api/v1)."""
-from flask import Blueprint, g, jsonify, request
+"""Blueprint de estudios de exoma, consulta de genes y seguimiento anual VUS (/api/v1)."""
+from flask import Blueprint, g, jsonify, make_response, request
 from src.core.models import Rol
 from src.core.services import estudio_service
 from src.web.decorators.auth import requiere_sesion
-from src.web.validators.estudios_validator import AltaEstudioSchema
+from src.web.validators.estudios_validator import (
+    AltaEstudioSchema,
+    ConsultaSeguimientoVusSchema,
+)
 
 estudios_bp = Blueprint("estudios", __name__, url_prefix="/api/v1")
+
+
+@estudios_bp.get("/estudios/seguimiento-vus")
+@requiere_sesion(
+    roles=(
+        Rol.PACIENTE,
+        Rol.MEDICO,
+        Rol.GERENTE_MEDICO,
+        Rol.ADMINISTRATIVO,
+        Rol.ADMIN_GENERAL,
+    )
+)
+def consultar_seguimiento_vus():
+    filtros = ConsultaSeguimientoVusSchema().load(request.args.to_dict())
+    resultado = estudio_service.consultar_seguimiento_vus(
+        usuario=g.usuario_actual,
+        desde=filtros["desde"],
+        hasta=filtros["hasta"],
+        estado_plazo=filtros["estado_plazo"],
+    )
+    resp = make_response(jsonify({"ok": True, "data": resultado}), 200)
+    resp.headers["Cache-Control"] = "private, no-store"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    return resp
 
 
 @estudios_bp.get("/estudios")
