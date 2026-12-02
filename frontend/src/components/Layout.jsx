@@ -62,10 +62,10 @@ function obtenerIniciales(usuario) {
 export default function Layout({ sesion, onCerrarSesion }) {
     const [menuAbierto, setMenuAbierto] = useState(false);
     const [cerrando, setCerrando] = useState(false);
-    const { pathname } = useLocation();
+    const { pathname, search } = useLocation();
 
     if (!sesion?.access_token) {
-        return <Navigate to="/login" replace />;
+        return <Navigate to="/login" state={{ from: `${pathname}${search}` }} replace />;
     }
 
     async function handleCerrarSesion() {

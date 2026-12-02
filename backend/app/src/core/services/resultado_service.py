@@ -844,6 +844,64 @@ def listar_avisos_usuario(
     }
 
 
+def marcar_aviso_leido(*, aviso_id: int, usuario: Usuario) -> dict[str, Any]:
+    """Marca un aviso individual del usuario como leido (idempotente) y devuelve no_leidos."""
+    aviso = bioinformatica_repo.obtener_aviso_usuario(
+        aviso_id,
+        usuario.id,
+        canal=CanalAviso.APP,
+    )
+    if aviso is None:
+        raise ErrorDominio(
+            "El aviso solicitado no existe.",
+            codigo="AVISO_NO_ENCONTRADO",
+            http_status=404,
+        )
+
+    if not aviso.leido:
+        aviso.leido = True
+        try:
+            bioinformatica_repo.guardar_cambios()
+        except SQLAlchemyError as exc:
+            bioinformatica_repo.deshacer_cambios()
+            raise ErrorDominio(
+                "No se pudo actualizar el estado del aviso.",
+                codigo="DB_ERROR",
+                http_status=500,
+                reintentable=True,
+            ) from exc
+
+    no_leidos = bioinformatica_repo.contar_avisos_no_leidos(usuario.id, canal=CanalAviso.APP)
+    return {
+        "aviso_id": aviso.id,
+        "leido": True,
+        "no_leidos": no_leidos,
+    }
+
+
+def marcar_todos_avisos_leidos(*, usuario: Usuario) -> dict[str, Any]:
+    """Marca como leidos todos los avisos en aplicacion del usuario autenticado."""
+    try:
+        marcados = bioinformatica_repo.marcar_todos_avisos_leidos(
+            usuario.id,
+            canal=CanalAviso.APP,
+        )
+        bioinformatica_repo.guardar_cambios()
+    except SQLAlchemyError as exc:
+        bioinformatica_repo.deshacer_cambios()
+        raise ErrorDominio(
+            "No se pudieron marcar los avisos como leidos.",
+            codigo="DB_ERROR",
+            http_status=500,
+            reintentable=True,
+        ) from exc
+
+    return {
+        "marcados": marcados,
+        "no_leidos": 0,
+    }
+
+
 def descargar_pdf_resultado(
     *,
     estudio_id: int,
