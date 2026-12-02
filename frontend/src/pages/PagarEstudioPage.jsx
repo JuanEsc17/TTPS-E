@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { iniciarPagoRequest, obtenerResumenPagoRequest } from "../api/pagos";
+import { iniciarPagoRequest, obtenerResumenPagoRequest, pagarCuotaRequest } from "../api/pagos";
 
 const OPCIONES_CUOTAS_SUGERIDAS = [1, 3, 6, 12];
 const ESTADOS_CONFIRMADOS = ["pagado", "parcial"];
+const ESTADOS_CUOTA_PAGABLES = ["pendiente", "vencida", "rechazada"];
 
 // Mensajes más claros que los del backend para los errores que el paciente puede resolver reintentando
 const MENSAJES_POR_CODIGO = {
@@ -12,6 +13,7 @@ const MENSAJES_POR_CODIGO = {
     DB_ERROR: "Hubo un problema temporal al registrar el pago. Intentá de nuevo.",
     ESTADO_ESTUDIO_INVALIDO: "Este estudio ya no admite pagos.",
     PAGO_YA_REGISTRADO: "Este estudio ya tiene un pago registrado.",
+    CUOTA_NO_PAGABLE: "Esta cuota ya no está disponible para pagarse.",
 };
 
 const ESTADO_CUOTA = {
@@ -43,7 +45,7 @@ function Tarjeta({ children, tono = "slate" }) {
     return <section className={`rounded-2xl border ${borde} bg-white p-6 shadow-xs`}>{children}</section>;
 }
 
-function TablaCuotas({ cuotas }) {
+function TablaCuotas({ cuotas, permitirPagar = false, pagandoCuotaId = null, onPagarCuota = null }) {
     return (
         <div className="mt-4 overflow-x-auto rounded-xl border border-slate-100">
             <table className="w-full text-left text-xs text-slate-700">
@@ -54,11 +56,17 @@ function TablaCuotas({ cuotas }) {
                         <th scope="col" className="px-3 py-2">Monto</th>
                         <th scope="col" className="px-3 py-2">Vence</th>
                         <th scope="col" className="px-3 py-2">Estado</th>
+                        {permitirPagar && <th scope="col" className="px-3 py-2 text-right">Acción</th>}
                     </tr>
                 </thead>
                 <tbody>
                     {cuotas.map((c) => {
                         const estado = ESTADO_CUOTA[c.estado] || ESTADO_CUOTA.pendiente;
+                        const pagable =
+                            permitirPagar &&
+                            c.numero_cuota >= 2 &&
+                            ESTADOS_CUOTA_PAGABLES.includes(c.estado);
+                        const procesandoEsta = pagandoCuotaId === c.cuota_id;
                         return (
                             <tr key={c.cuota_id} className="border-t border-slate-100">
                                 <td className="px-3 py-2 font-medium">#{c.numero_cuota}</td>
@@ -69,6 +77,26 @@ function TablaCuotas({ cuotas }) {
                                         {estado.texto}
                                     </span>
                                 </td>
+                                {permitirPagar && (
+                                    <td className="px-3 py-2 text-right">
+                                        {pagable ? (
+                                            <button
+                                                type="button"
+                                                disabled={pagandoCuotaId !== null}
+                                                onClick={() => onPagarCuota?.(c.cuota_id)}
+                                                className="inline-flex items-center justify-center rounded-lg bg-[#0B4F8A] px-3 py-1.5 text-[11px] font-semibold text-white transition hover:bg-[#093E6D] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B4F8A] focus-visible:ring-offset-1 disabled:opacity-50"
+                                            >
+                                                {procesandoEsta
+                                                    ? "Generando enlace…"
+                                                    : c.estado === "rechazada"
+                                                        ? "Reintentar pago"
+                                                        : "Pagar cuota"}
+                                            </button>
+                                        ) : (
+                                            <span className="text-[11px] text-slate-400">—</span>
+                                        )}
+                                    </td>
+                                )}
                             </tr>
                         );
                     })}
@@ -109,6 +137,8 @@ export default function PagarEstudioPage({ sesion }) {
     const [enviando, setEnviando] = useState(false);
     const [errorEnvio, setErrorEnvio] = useState(null);
     const [plan, setPlan] = useState(null);
+    const [pagandoCuotaId, setPagandoCuotaId] = useState(null);
+    const [errorCuota, setErrorCuota] = useState("");
     const tituloPlanRef = useRef(null);
 
     useEffect(() => {
@@ -172,6 +202,26 @@ export default function PagarEstudioPage({ sesion }) {
     function volverAlFormulario() {
         setPlan(null);
         setRecargaId((id) => id + 1);
+    }
+
+    async function handlePagarCuota(cuotaId) {
+        if (pagandoCuotaId !== null) return;
+        setPagandoCuotaId(cuotaId);
+        setErrorCuota("");
+        try {
+            const resultado = await pagarCuotaRequest({ token, cuotaId });
+            const checkout = urlSegura(resultado.init_point);
+            if (!checkout) {
+                setErrorCuota("No se recibió un enlace de pago válido de MercadoPago. Intentá de nuevo.");
+                return;
+            }
+            window.location.assign(checkout);
+        } catch (err) {
+            setErrorCuota(MENSAJES_POR_CODIGO[err.code] || err.message || "No se pudo iniciar el pago de la cuota.");
+            if (err.code === "CUOTA_NO_PAGABLE") setRecargaId((id) => id + 1);
+        } finally {
+            setPagandoCuotaId(null);
+        }
     }
 
     function renderContenido() {
@@ -251,14 +301,32 @@ export default function PagarEstudioPage({ sesion }) {
         }
 
         if (pagoVigente && ESTADOS_CONFIRMADOS.includes(pagoVigente.estado)) {
+            const esParcial = pagoVigente.estado === "parcial";
             return (
                 <Tarjeta tono="emerald">
-                    <h2 className="text-base font-semibold text-slate-900">Tu pago está registrado</h2>
+                    <h2 className="text-base font-semibold text-slate-900">
+                        {esParcial ? "Tu pago está en curso" : "Tu pago está completo"}
+                    </h2>
                     <p className="mt-1 text-sm text-slate-600">
                         Total del plan: <span className="font-mono">{formatearUsd(pagoVigente.monto_neto_usd)}</span> en {pagoVigente.cantidad_cuotas} {pagoVigente.cantidad_cuotas === 1 ? "pago" : "cuotas"}.
                     </p>
-                    <TablaCuotas cuotas={pagoVigente.cuotas} />
-                    {resumen.habilitado_sacar_turno && (
+                    {errorCuota && (
+                        <div role="alert" className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700">
+                            {errorCuota}
+                        </div>
+                    )}
+                    {pagandoCuotaId !== null && (
+                        <p role="status" className="mt-3 text-xs font-medium text-[#0B4F8A]">
+                            Generando enlace de pago en MercadoPago…
+                        </p>
+                    )}
+                    <TablaCuotas
+                        cuotas={pagoVigente.cuotas}
+                        permitirPagar={esParcial}
+                        pagandoCuotaId={pagandoCuotaId}
+                        onPagarCuota={handlePagarCuota}
+                    />
+                    {resumen.habilitado_sacar_turno && resumen.estado_estudio === "Creado" && (
                         <Link to={rutaTurno} className={`${BOTON_PRIMARIO} mt-4`}>Sacar turno de extracción</Link>
                     )}
                 </Tarjeta>

@@ -14,10 +14,17 @@ export default function RetornoPagoPage({ sesion }) {
     const { estudioId } = useParams();
     const [params] = useSearchParams();
     const statusMp = params.get("status") || params.get("collection_status") || "";
+    const cuotaIdParam = Number(params.get("cuota_id")) || null;
     const aprobado = statusMp === "approved";
     const enProceso = statusMp === "pending" || statusMp === "in_process";
 
-    const [verificacion, setVerificacion] = useState({ intentos: 0, confirmado: false, error: "" });
+    const [verificacion, setVerificacion] = useState({
+        intentos: 0,
+        confirmado: false,
+        cuotaConfirmada: null,
+        estadoEstudio: "",
+        error: "",
+    });
     const [reintentoId, setReintentoId] = useState(0);
     useEffect(() => {
         if (!token || !aprobado) return;
@@ -30,14 +37,31 @@ export default function RetornoPagoPage({ sesion }) {
             try {
                 const resumen = await obtenerResumenPagoRequest({ token, estudioId, signal: controller.signal });
                 if (controller.signal.aborted) return;
-                const confirmado = ESTADOS_CONFIRMADOS.includes(resumen.pago_vigente?.estado);
-                setVerificacion({ intentos, confirmado, error: "" });
+                const cuotaObjetivo = cuotaIdParam
+                    ? resumen.pago_vigente?.cuotas?.find((c) => c.cuota_id === cuotaIdParam) || null
+                    : null;
+                const confirmado = cuotaIdParam
+                    ? cuotaObjetivo?.estado === "pagada"
+                    : ESTADOS_CONFIRMADOS.includes(resumen.pago_vigente?.estado);
+                setVerificacion({
+                    intentos,
+                    confirmado,
+                    cuotaConfirmada: cuotaObjetivo,
+                    estadoEstudio: resumen.estado_estudio || "",
+                    error: "",
+                });
                 if (!confirmado && intentos < MAX_CONSULTAS) {
                     timer = setTimeout(consultar, INTERVALO_MS);
                 }
             } catch (err) {
                 if (err?.name === "AbortError" || controller.signal.aborted) return;
-                setVerificacion({ intentos, confirmado: false, error: err.message || "No pudimos verificar el pago." });
+                setVerificacion({
+                    intentos,
+                    confirmado: false,
+                    cuotaConfirmada: null,
+                    estadoEstudio: "",
+                    error: err.message || "No pudimos verificar el pago.",
+                });
             }
         }
 
@@ -46,24 +70,45 @@ export default function RetornoPagoPage({ sesion }) {
             controller.abort();
             clearTimeout(timer);
         };
-    }, [token, aprobado, estudioId, reintentoId]);
+    }, [token, aprobado, estudioId, cuotaIdParam, reintentoId]);
 
     function verificarDeNuevo() {
-        setVerificacion({ intentos: 0, confirmado: false, error: "" });
+        setVerificacion({ intentos: 0, confirmado: false, cuotaConfirmada: null, estadoEstudio: "", error: "" });
         setReintentoId((id) => id + 1);
     }
 
     const rutaTurno = `/paciente/estudios/${estudioId}/turno`;
     const rutaPago = `/paciente/estudios/${estudioId}/pago`;
     const agotado = verificacion.intentos >= MAX_CONSULTAS && !verificacion.confirmado;
+    const esCuotaPosterior = Boolean(verificacion.cuotaConfirmada && verificacion.cuotaConfirmada.numero_cuota >= 2);
 
     let contenido;
     if (aprobado && verificacion.confirmado) {
         contenido = (
             <section className="rounded-2xl border border-emerald-200 bg-white p-6 shadow-xs">
-                <h2 className="text-base font-semibold text-slate-900">¡Pago confirmado!</h2>
-                <p className="mt-1 text-sm text-slate-600">Ya podés sacar el turno de extracción.</p>
-                <Link to={rutaTurno} className={`${BOTON_PRIMARIO} mt-4`}>Sacar turno de extracción</Link>
+                <h2 className="text-base font-semibold text-slate-900">
+                    {esCuotaPosterior
+                        ? `¡Cuota #${verificacion.cuotaConfirmada.numero_cuota} confirmada!`
+                        : "¡Pago confirmado!"}
+                </h2>
+                <p className="mt-1 text-sm text-slate-600">
+                    {esCuotaPosterior
+                        ? "El pago de tu cuota quedó registrado correctamente."
+                        : "Ya podés sacar el turno de extracción."}
+                </p>
+                <div className="mt-4 flex flex-wrap gap-3">
+                    {(!esCuotaPosterior || verificacion.estadoEstudio === "Creado") && (
+                        <Link to={rutaTurno} className={BOTON_PRIMARIO}>Sacar turno de extracción</Link>
+                    )}
+                    {esCuotaPosterior && (
+                        <Link
+                            to={rutaPago}
+                            className="inline-flex items-center justify-center rounded-xl border border-[#0B4F8A] bg-white px-5 py-2.5 text-sm font-medium text-[#0B4F8A] transition hover:bg-[#EAF2FA] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B4F8A] focus-visible:ring-offset-2"
+                        >
+                            Ver plan de cuotas
+                        </Link>
+                    )}
+                </div>
             </section>
         );
     } else if (aprobado && (verificacion.error || agotado)) {
