@@ -171,7 +171,8 @@ def cargar_casos_pago() -> list[dict]:
 
         patologia = _asegurar_patologia("Enfermedad de Fabry", "Patologia lisosomal de almacenamiento.")
         u_pac = _asegurar_usuario(EMAIL_PACIENTE, Rol.PACIENTE, "Paula", "Gimenez", "2215600010")
-        _asegurar_dispositivos(u_pac, hashes, ahora)
+        for u in (u_admin, u_med, u_pac):
+            _asegurar_dispositivos(u, hashes, ahora)
 
         paciente = db.session.scalar(select(Paciente).where(Paciente.usuario_id == u_pac.id))
         if paciente is None:
