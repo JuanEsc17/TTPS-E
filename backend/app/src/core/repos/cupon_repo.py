@@ -5,8 +5,9 @@ from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy import exists, or_, select
+from sqlalchemy.orm import contains_eager
 from src.core.database import db
-from src.core.models import Aviso, CanalAviso, Cupon, Estudio, Medico, Paciente
+from src.core.models import Aviso, CanalAviso, Cupon, Estudio, Medico, Paciente, Usuario
 
 
 def buscar_medico_por_usuario_id(usuario_id: int) -> Medico | None:

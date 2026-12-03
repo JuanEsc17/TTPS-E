@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { iniciarPagoRequest, obtenerResumenPagoRequest } from "../api/pagos";
+import { listarMisCuponesRequest } from "../api/cupones";
 
 const OPCIONES_CUOTAS_SUGERIDAS = [1, 3, 6, 12];
 const ESTADOS_CONFIRMADOS = ["pagado", "parcial"];
@@ -129,7 +130,16 @@ export default function PagarEstudioPage({ sesion }) {
             });
         return () => controller.abort();
     }, [token, esPaciente, estudioId, recargaId]);
+    const [misCupones, setMisCupones] = useState([]);
 
+    useEffect(() => {
+        if (!token || !esPaciente) return;
+        const controller = new AbortController();
+        listarMisCuponesRequest({ token, signal: controller.signal })
+            .then((lista) => { if (!controller.signal.aborted) setMisCupones(lista); })
+            .catch(() => {});   // es solo un atajo: si falla, el input manual sigue funcionando
+        return () => controller.abort();
+    }, [token, esPaciente]);
     // Al pasar al resumen del plan, el foco va al título para que el lector de pantalla lo anuncie
     useEffect(() => {
         if (plan) tituloPlanRef.current?.focus();
@@ -342,6 +352,24 @@ export default function PagarEstudioPage({ sesion }) {
                             <p id="pago-cupon-ayuda" className="mt-1 text-[11px] text-slate-500">
                                 El descuento se aplica antes de dividir en cuotas.
                             </p>
+
+                        )}
+                                                {misCupones.length > 0 && (
+                            <div className="mt-2 flex flex-wrap gap-2">
+                                {misCupones.map((c) => (
+                                    <button
+                                        key={c.id}
+                                        type="button"
+                                        onClick={() => { setCodigoCupon(c.codigo); setErrorEnvio(null); }}
+                                        aria-pressed={codigoCupon === c.codigo}
+                                        className={`rounded-full border px-3 py-1 text-[11px] font-medium transition ${codigoCupon === c.codigo
+                                            ? "border-[#0B4F8A] bg-[#0B4F8A] text-white"
+                                            : "border-[#0B4F8A]/30 text-[#0B4F8A] hover:bg-[#0B4F8A]/5"}`}
+                                    >
+                                        Usar mi cupón del {c.descuento_porcentaje}%
+                                    </button>
+                                ))}
+                            </div>
                         )}
                     </div>
 
