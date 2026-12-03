@@ -559,3 +559,17 @@ def test_tc23b_mis_cupones_no_muestra_usados_ni_ajenos(app, client, datos_cupon,
 def test_tc23c_mis_cupones_solo_paciente(app, client, datos_cupon):
     resp = client.get("/api/v1/pacientes/mi-perfil/cupones", headers=_headers(app, datos_cupon["u_med_a"]))
     assert resp.status_code == 403
+
+def test_tc24_listar_medicos_asignables(app, client, datos_cupon):
+    resp = client.get("/api/v1/cupones/medicos", headers=_headers(app, datos_cupon["u_gerente"]))
+    assert resp.status_code == 200
+    data = resp.get_json()["data"]
+    assert {m["matricula"] for m in data} >= {"MP-G1", "MP-A1", "MP-B1"}
+    assert [m["id"] for m in data if m["es_usuario_actual"]] == [datos_cupon["gerente"].id]
+
+
+@pytest.mark.parametrize("clave_usuario", ["u_med_a", "u_pac_a"])
+def test_tc25_listar_medicos_solo_gerente(app, client, datos_cupon, clave_usuario):
+    resp = client.get("/api/v1/cupones/medicos", headers=_headers(app, datos_cupon[clave_usuario]))
+    assert resp.status_code == 403
+    assert _codigo(resp) == "FORBIDDEN_ROLE"
