@@ -30,6 +30,9 @@ import AltaAdministrativoPage from "./pages/AltaAdministrativoPage";
 import MedicosAutorizadosPacientePage from "./pages/MedicosAutorizadosPacientePage";
 import HistoriaClinicaPacientePage from "./pages/HistoriaClinicaPacientePage";
 import CuponesGerenciaPage from "./pages/CuponesGerenciaPage";
+import PagarEstudioPage from "./pages/PagarEstudioPage";
+import RetornoPagoPage from "./pages/RetornoPagoPage";
+
 
 const RUTAS_INICIO = [
   { path: "/admin/dashboard", titulo: "Administración general" },
@@ -133,6 +136,14 @@ export default function App() {
           <Route
             path="/paciente/estudios/:estudioId/turno"
             element={<SolicitarTurnoPage sesion={sesion} />}
+          />
+          <Route
+            path="/paciente/estudios/:estudioId/pago"
+            element={<PagarEstudioPage sesion={sesion} />}
+          />
+          <Route
+            path="/paciente/estudios/:estudioId/pago/retorno"
+            element={<RetornoPagoPage sesion={sesion} />}
           />
           <Route
             path="/paciente/mis-turnos"

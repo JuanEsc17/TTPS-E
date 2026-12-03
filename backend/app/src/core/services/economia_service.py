@@ -3,15 +3,17 @@ from __future__ import annotations
 
 import calendar
 import logging
+from collections.abc import Callable
 from datetime import date, datetime
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
-from typing import Any, Callable
+from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal, InvalidOperation
+from typing import Any
 from uuid import uuid4
 
 from flask import current_app, has_app_context
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from src.clients import ClienteError, EmailClient, ObraSocialClient
 from src.clients.cupones_client import CuponesClient
+from src.clients.exceptions import ClienteValidacionError
 from src.core.models.economia import Cuota, Cupon, ObraSocial, Pago, Presupuesto
 from src.core.models.enums import (
     CanalAviso,
@@ -62,8 +64,16 @@ def _sumar_meses(base: date, meses: int) -> date:
 
 
 def _armar_plan_cuotas(monto_neto: Decimal, cantidad: int, hoy: date) -> list[tuple[int, Decimal, date]]:
-    """N montos que suman exacto monto_neto; el ajuste de centavos va en la cuota 1."""
-    base = (monto_neto / cantidad).quantize(CENTAVO, rounding=ROUND_HALF_UP)
+    """N montos que suman exacto monto_neto; el ajuste de centavos va en la cuota 1.
+
+    `base` se redondea hacia abajo para que la cuota 1 nunca quede negativa ni menor que las demas.
+    """
+    base = (monto_neto / cantidad).quantize(CENTAVO, rounding=ROUND_DOWN)
+    if base <= 0:
+        raise ErrorDatosInvalidos(
+            "El monto a pagar es demasiado bajo para esa cantidad de cuotas.",
+            codigo="CANTIDAD_CUOTAS_INVALIDA",
+        )
     primera = monto_neto - base * (cantidad - 1)
     plan = [(1, primera, hoy)]
     plan += [(numero, base, _sumar_meses(hoy, numero - 1)) for numero in range(2, cantidad + 1)]
@@ -82,6 +92,15 @@ def _cupones_caida() -> ErrorDominio:
         "La API de cupones no está disponible. Intente nuevamente.",
         codigo="CUPONES_API_UNAVAILABLE", http_status=502, reintentable=True,
     )
+    
+def _serializar_cuota(cuota: Cuota) -> dict[str, Any]:
+    return {
+        "cuota_id": cuota.id,
+        "numero_cuota": cuota.numero_cuota,
+        "monto_usd": _usd(cuota.monto_usd),
+        "fecha_vencimiento": cuota.fecha_vencimiento.isoformat(),
+        "estado": cuota.estado.value,
+    }
 
 class EconomiaService:
     """Coordina la emision del presupuesto: calculo, obra social, aviso y mail."""
@@ -384,6 +403,21 @@ class EconomiaService:
                            CUOTAS_MAXIMAS_DEFAULT)
             return CUOTAS_MAXIMAS_DEFAULT
 
+    @staticmethod
+    def _item_cupon_vigente(item: dict[str, Any], codigo: str) -> bool:
+        """El ítem es el cupón buscado y no está vencido según la API."""
+        if str(item.get("codigo_cupon") or item.get("codigo")) != codigo:
+            return False
+        vence = item.get("fecha_vencimiento") or item.get("vencimiento") or item.get("vigente_hasta")
+        if not vence:
+            return True
+        try:
+            vencimiento = datetime.fromisoformat(str(vence)).replace(tzinfo=None)
+            return vencimiento >= datetime.now()
+        except ValueError:
+            logger.warning("[economia_service] STEP 2 fecha de vencimiento ilegible en la API de cupones")
+            return True
+
     @classmethod
     def _cupon_vigente_en_api(cls, cliente: Any, codigo: str) -> bool:
         """Consulta de solo lectura: NO consume el cupon (eso pasa en confirmar_primera_cuota)."""
@@ -392,7 +426,7 @@ class EconomiaService:
             respuesta = None
             for intento in range(REINTENTOS_API_CUPONES + 1):
                 try:
-                    respuesta = cliente.listar_cupones(limit=limite, offset=offset)
+                    respuesta = cliente.listar_cupones(estado="paciente", limit=limite, offset=offset)
                     break
                 except (ClienteError, OSError) as exc:
                     logger.warning("[economia_service] STEP 2 API cupones fallo intento=%s: %s",
@@ -400,7 +434,7 @@ class EconomiaService:
             if respuesta is None:
                 raise _cupones_caida()
             items = respuesta.get("items", []) if isinstance(respuesta, dict) else []
-            if any(str(i.get("codigo_cupon") or i.get("codigo")) == codigo for i in items):
+            if any(cls._item_cupon_vigente(i, codigo) for i in items):
                 return True
             offset += limite
             if not items or offset >= int(respuesta.get("total", 0)):
@@ -414,6 +448,7 @@ class EconomiaService:
             or cupon.usado
             or cupon.paciente_id != estudio.paciente_id
             or (cupon.vigente_hasta is not None and cupon.vigente_hasta < datetime.now())
+            or EconomiaRepo.existe_pago_vigente_con_cupon(cupon.id, estudio.presupuesto.id)
         ):
             raise _error_cupon()
         cliente = cls._resolver_cliente("CUPONES_CLIENT", CuponesClient)
@@ -542,7 +577,14 @@ class EconomiaService:
                 cupon.usado_en = datetime.now()
                 cliente = cls._resolver_cliente("CUPONES_CLIENT", CuponesClient)
                 if cliente is not None:
-                    cliente.canjear_cupon(paciente_id=str(paciente.id), codigo=cupon.codigo)
+                    try:
+                        cliente.canjear_cupon(paciente_id=str(paciente.id), codigo=cupon.codigo)
+                    except ClienteValidacionError as exc:
+                        # Error de negocio (400/404/409): el pago ya se cobró; alertar y seguir.
+                        logger.critical(
+                            "[economia_service] VOUCHER_DESYNC_ALERT pago_id=%s cupon_id=%s http=%s",
+                            pago.id, cupon.id, exc.codigo_http,
+                        )
 
         # 2. Reiniciar ausencias de un ciclo perdido
         ausencias_reiniciadas = estudio.ausencias > 0
@@ -611,14 +653,39 @@ class EconomiaService:
             "monto_neto_usd": _usd(pago.monto_usd),
             "mp_preference_id": pago.mp_preference_id,
             "init_point": init_point,
-            "cuotas": [
+            "cuotas": [_serializar_cuota(c) for c in cuotas],
+        }
+    @classmethod
+    def obtener_resumen_pago(cls, *, estudio_id: int, usuario_actual_id: int) -> dict[str, Any]:
+        """Handoff 3: monto, maximo de cuotas y pago vigente para la pantalla del Paciente."""
+        estudio = EconomiaRepo.obtener_estudio(estudio_id)
+        if estudio is None:
+            raise ErrorNoEncontrado(f"El estudio #{estudio_id} no existe.",
+                                    codigo="ESTUDIO_NO_ENCONTRADO")
+        if estudio.paciente.usuario_id != usuario_actual_id:
+            raise ErrorSinPermiso("No es titular de este estudio.", codigo="FORBIDDEN_NOT_OWNER")
+
+        presupuesto = estudio.presupuesto
+        pago = EconomiaRepo.obtener_pago_vigente(presupuesto.id) if presupuesto else None
+        confirmado = pago is not None and pago.estado in (EstadoPago.PAGADO, EstadoPago.PARCIAL)
+        return {
+            "estudio_id": estudio.id,
+            "estado_estudio": estudio.estado.value,
+            "presupuesto": (
+                {"presupuesto_id": presupuesto.id, "monto_total_usd": _usd(presupuesto.monto_total_usd)}
+                if presupuesto else None
+            ),
+            "cuotas_maximas": cls._cuotas_maximas(),
+            "pago_vigente": (
                 {
-                    "cuota_id": c.id,
-                    "numero_cuota": c.numero_cuota,
-                    "monto_usd": _usd(c.monto_usd),
-                    "fecha_vencimiento": c.fecha_vencimiento.isoformat(),
-                    "estado": c.estado.value,
+                    "pago_id": pago.id,
+                    "estado": pago.estado.value,
+                    "cantidad_cuotas": pago.cantidad_cuotas,
+                    "descuento_cupon_usd": _usd(pago.descuento_cupon_usd),
+                    "monto_neto_usd": _usd(pago.monto_usd),
+                    "cuotas": [_serializar_cuota(c) for c in pago.cuotas],
                 }
-                for c in cuotas
-            ],
+                if pago else None
+            ),
+            "habilitado_sacar_turno": confirmado,
         }

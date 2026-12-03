@@ -23,6 +23,7 @@ from src.clients.exceptions import (
     ClienteConexionError,
     ClienteError,
     ClienteServicioError,
+    ClienteValidacionError,
 )
 from src.core.models import (
     Aviso,
@@ -46,8 +47,8 @@ from src.core.models import (
     TipoPago,
     Usuario,
 )
-from src.core.services.economia_service import EconomiaService
-from src.core.services.excepciones import ErrorDominio
+from src.core.services.economia_service import EconomiaService, _armar_plan_cuotas
+from src.core.services.excepciones import ErrorDatosInvalidos, ErrorDominio
 from src.core.services.seguridad import SCOPE_ACCESO_COMPLETO, emitir_token
 from src.core.services.turno_service import TurnoService
 
@@ -105,6 +106,7 @@ class _CuponesApiFake:
 
     def __init__(self):
         self.vigentes: list[str] = []
+        self.vencidos: list[str] = []
         self.error_listar: Exception | None = None
         self.error_canje: Exception | None = None
         self.consultas: list[dict] = []
@@ -114,8 +116,14 @@ class _CuponesApiFake:
         self.consultas.append({"estado": estado, "medico_id": medico_id, "gerente_id": gerente_id})
         if self.error_listar:
             raise self.error_listar
-        items = [{"codigo_cupon": c, "codigo": c} for c in self.vigentes]
-        return {"items": items, "total": len(items), "limit": limit, "offset": offset}
+        if estado != "paciente":
+            return {"items": [], "total": 0, "limit": limit, "offset": offset}
+        items = [{"codigo_cupon": c, "estado": "paciente"} for c in self.vigentes]
+        items += [
+            {"codigo_cupon": c, "estado": "paciente", "fecha_vencimiento": "2020-01-01T00:00:00"}
+            for c in self.vencidos
+        ]
+        return {"items": items[offset:offset + limit], "total": len(items), "limit": limit, "offset": offset}
 
     def canjear_cupon(self, paciente_id, codigo):
         self.canjes.append({"paciente_id": str(paciente_id), "codigo": codigo})
@@ -436,6 +444,66 @@ def test_tc04b_api_cupones_caida(app, client, session, datos_pago, crear_cupon, 
     assert body["code"] == "CUPONES_API_UNAVAILABLE"
     assert body["retryable"] is True
     assert len(clientes_externos["cupones"].consultas) >= 1
+    assert _contar(session, Pago) == 0
+
+
+def test_tc15_cupon_reservado_en_otro_estudio(app, client, session, datos_pago, crear_cupon,
+                                              clientes_externos):
+    """TC-15: un cupon con pago vigente en otro estudio del paciente no se puede reutilizar."""
+    crear_cupon()
+    headers = _headers(app, datos_pago["u_pac"])
+
+    primero = client.post(_url(datos_pago["est_500"].id), headers=headers,
+                          json={"cantidad_cuotas": 1, "codigo_cupon": CODIGO_CUPON})
+    assert primero.status_code == 201
+
+    segundo = client.post(_url(datos_pago["est_100"].id), headers=headers,
+                          json={"cantidad_cuotas": 1, "codigo_cupon": CODIGO_CUPON})
+
+    assert segundo.status_code == 422
+    assert segundo.get_json()["code"] == "CUPON_INVALIDO_O_VENCIDO"
+    assert _contar(session, Pago) == 1
+
+
+def test_tc15b_cupon_reutilizable_al_reemplazar_pago_del_mismo_estudio(
+        app, client, session, datos_pago, crear_cupon, clientes_externos):
+    """TC-15b: reiniciar el pago del mismo estudio con el mismo cupon sigue permitido."""
+    crear_cupon()
+    headers = _headers(app, datos_pago["u_pac"])
+    url = _url(datos_pago["est_500"].id)
+
+    assert client.post(url, headers=headers,
+                       json={"cantidad_cuotas": 1, "codigo_cupon": CODIGO_CUPON}).status_code == 201
+    resp = client.post(url, headers=headers, json={"cantidad_cuotas": 3, "codigo_cupon": CODIGO_CUPON})
+
+    assert resp.status_code == 201
+    assert resp.get_json()["data"]["descuento_cupon_usd"] == "100.00"
+
+
+@pytest.mark.parametrize("neto, cantidad", [("100.00", 3), ("0.12", 12), ("0.23", 12), ("200.00", 3)])
+def test_tc16_plan_cuotas_suma_exacta_y_sin_negativos(neto, cantidad):
+    """TC-16: las cuotas suman el neto, ninguna es <= 0 y la 1 absorbe el ajuste."""
+    plan = _armar_plan_cuotas(Decimal(neto), cantidad, date.today())
+
+    montos = [monto for _, monto, _ in plan]
+    assert sum(montos) == Decimal(neto)
+    assert all(m > 0 for m in montos)
+    assert montos[0] >= max(montos[1:], default=montos[0])
+
+
+def test_tc16b_plan_cuotas_monto_demasiado_bajo(app, client, session, datos_pago, crear_cupon,
+                                                clientes_externos):
+    """TC-16b: cupon 99.99% sobre 100 USD en 12 cuotas -> cada cuota quedaria en 0.00 -> 422."""
+    with pytest.raises(ErrorDatosInvalidos) as exc:
+        _armar_plan_cuotas(Decimal("0.10"), 12, date.today())
+    assert exc.value.codigo == "CANTIDAD_CUOTAS_INVALIDA"
+
+    crear_cupon(descuento="99.99")
+    resp = client.post(_url(datos_pago["est_100"].id), headers=_headers(app, datos_pago["u_pac"]),
+                       json={"cantidad_cuotas": 12, "codigo_cupon": CODIGO_CUPON})
+
+    assert resp.status_code == 422
+    assert resp.get_json()["code"] == "CANTIDAD_CUOTAS_INVALIDA"
     assert _contar(session, Pago) == 0
     assert _contar(session, Cuota) == 0
     assert clientes_externos["checkout"].llamadas == []
@@ -759,3 +827,105 @@ def test_tc14_solo_pago_confirmado_habilita_turno(session, datos_pago, estado, h
     session.expire_all()
     estudio = session.get(Estudio, est.id)
     assert TurnoService.estudio_admite_nuevo_turno(estudio) is habilitado
+
+# ---------------------------------------------------------------------------
+# GET /pago: resumen para la pantalla del paciente (Handoff 3)
+# ---------------------------------------------------------------------------
+
+def _url_resumen(estudio_id: int) -> str:
+    return f"/api/v1/estudios/{estudio_id}/pago"
+
+
+def test_tc11_resumen_sin_pago(app, client, datos_pago):
+    est = datos_pago["est_500"]
+
+    resp = client.get(_url_resumen(est.id), headers=_headers(app, datos_pago["u_pac"]))
+
+    assert resp.status_code == 200
+    assert resp.headers["Cache-Control"] == "private, no-store"
+    data = resp.get_json()["data"]
+    assert data["estudio_id"] == est.id
+    assert data["estado_estudio"] == "Creado"
+    assert data["presupuesto"] == {"presupuesto_id": est.presupuesto.id, "monto_total_usd": "500.00"}
+    assert data["cuotas_maximas"] == 12
+    assert data["pago_vigente"] is None
+    assert data["habilitado_sacar_turno"] is False
+
+
+def test_tc11b_resumen_sin_presupuesto(app, client, datos_pago):
+    est = datos_pago["est_sin_presupuesto"]
+
+    resp = client.get(_url_resumen(est.id), headers=_headers(app, datos_pago["u_pac"]))
+
+    assert resp.status_code == 200
+    data = resp.get_json()["data"]
+    assert data["presupuesto"] is None
+    assert data["pago_vigente"] is None
+
+
+def test_tc12_resumen_con_pago_vigente(app, client, session, datos_pago):
+    est = datos_pago["est_500"]
+    _crear_pago(session, est, estado=EstadoPago.PENDIENTE,
+                estados_cuotas=[EstadoCuota.ANULADA] * 2, anulado=True)
+    pago, _ = _crear_pago(session, est, estado=EstadoPago.PARCIAL,
+                          estados_cuotas=[EstadoCuota.PAGADA, EstadoCuota.PENDIENTE])
+
+    resp = client.get(_url_resumen(est.id), headers=_headers(app, datos_pago["u_pac"]))
+
+    assert resp.status_code == 200
+    data = resp.get_json()["data"]
+    vigente = data["pago_vigente"]
+    assert vigente["pago_id"] == pago.id
+    assert vigente["estado"] == "parcial"
+    assert vigente["cantidad_cuotas"] == 2
+    assert vigente["monto_neto_usd"] == "500.00"
+    assert [c["estado"] for c in vigente["cuotas"]] == ["pagada", "pendiente"]
+    assert data["habilitado_sacar_turno"] is True
+
+
+@pytest.mark.parametrize("clave_usuario", ["u_pac2", "u_med"])
+def test_tc13_resumen_ajeno(app, client, datos_pago, clave_usuario):
+    resp = client.get(_url_resumen(datos_pago["est_500"].id),
+                      headers=_headers(app, datos_pago[clave_usuario]))
+    assert resp.status_code == 403
+    assert resp.get_json()["code"] == "FORBIDDEN_NOT_OWNER"
+
+
+def test_tc13b_resumen_estudio_inexistente(app, client, datos_pago):
+    resp = client.get(_url_resumen(99999), headers=_headers(app, datos_pago["u_pac"]))
+    assert resp.status_code == 404
+    assert resp.get_json()["code"] == "ESTUDIO_NO_ENCONTRADO"
+
+# ---------------------------------------------------------------------------
+# v2.3: vigencia con fecha de la API y canje rechazado por negocio
+# ---------------------------------------------------------------------------
+
+def test_tc18_cupon_vencido_segun_la_api(app, client, session, datos_pago, crear_cupon,
+                                         clientes_externos):
+    """El cupón local está vigente, pero la API informa una fecha de vencimiento pasada."""
+    crear_cupon(en_api=False)
+    clientes_externos["cupones"].vencidos.append(CODIGO_CUPON)
+
+    resp = client.post(_url(datos_pago["est_500"].id), headers=_headers(app, datos_pago["u_pac"]),
+                       json={"cantidad_cuotas": 1, "codigo_cupon": CODIGO_CUPON})
+
+    assert resp.status_code == 422
+    assert resp.get_json()["code"] == "CUPON_INVALIDO_O_VENCIDO"
+    assert clientes_externos["cupones"].consultas[0]["estado"] == "paciente"
+    assert _contar(session, Pago) == 0
+
+
+def test_tc17_canje_rechazado_por_la_api_no_frena_la_confirmacion(session, datos_pago, crear_cupon,
+                                                                  clientes_externos, caplog):
+    """409 'ya canjeado': alerta y sigue (el pago ya se cobró en MercadoPago)."""
+    cupon = crear_cupon()
+    pago, cuotas = _crear_pago(session, datos_pago["est_500"], estado=EstadoPago.PAGADO,
+                               estados_cuotas=[EstadoCuota.PAGADA], cupon=cupon)
+    clientes_externos["cupones"].error_canje = ClienteValidacionError("ya canjeado", codigo_http=409)
+
+    EconomiaService.confirmar_primera_cuota(pago, cuotas[0])
+    session.flush()
+
+    assert session.get(Cupon, cupon.id).usado is True
+    assert "VOUCHER_DESYNC_ALERT" in caplog.text
+    assert {CanalAviso.APP, CanalAviso.MAIL} <= _canales_avisos(session, datos_pago["u_pac"].id)

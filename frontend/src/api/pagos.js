@@ -1,0 +1,36 @@
+async function requestPagos(url, { token, method = "GET", body, signal } = {}) {
+    const headers = { Authorization: `Bearer ${token}` };
+    if (body !== undefined) {
+        headers["Content-Type"] = "application/json";
+    }
+
+    const resp = await fetch(url, {
+        method,
+        headers,
+        signal,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.ok) {
+        const err = new Error(data.error || "No se pudo completar la operación.");
+        err.code = data.code;
+        err.status = resp.status;
+        err.retryable = Boolean(data.retryable);
+        throw err;
+    }
+    return data.data;
+}
+
+export function obtenerResumenPagoRequest({ token, estudioId, signal }) {
+    return requestPagos(`/api/v1/estudios/${estudioId}/pago`, { token, signal });
+}
+
+export function iniciarPagoRequest({ token, estudioId, cantidadCuotas, codigoCupon }) {
+    const body = { cantidad_cuotas: Number(cantidadCuotas) };
+    const cupon = (codigoCupon || "").trim();
+    if (cupon) {
+        body.codigo_cupon = cupon;
+    }
+    return requestPagos(`/api/v1/estudios/${estudioId}/pagos`, { token, method: "POST", body });
+}

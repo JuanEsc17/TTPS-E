@@ -8,7 +8,12 @@ from typing import Any
 from flask import current_app, has_app_context
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from src.clients import ClienteError, EmailClient
-from src.core.models.enums import CanalAviso, EstadoEstudio, EstadoPago, ResultadoAutorizacion
+from src.core.models.enums import (
+    CanalAviso,
+    EstadoEstudio,
+    EstadoPago,
+    ResultadoAutorizacion,
+)
 from src.core.models.estudios import Estudio
 from src.core.models.reglas import MAX_AUSENCIAS, MAX_MESES_ANTICIPACION_TURNO
 from src.core.models.turnos import CentroExtraccion
