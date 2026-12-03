@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -11,16 +12,21 @@ from src.clients.cupones_client import CuponesClient
 from src.clients.exceptions import (
     ClienteAutenticacionError,
     ClienteConexionError,
+    ClienteError,
     ClienteServicioError,
     ClienteValidacionError,
 )
-from src.core.models import Cupon
+from src.core.models import Cupon, Rol
 from src.core.repos import cupon_repo
 from src.core.services.excepciones import (
     ErrorBaseDatos,
     ErrorConflicto,
     ErrorDatosInvalidos,
     ErrorDominio,
+    ErrorNoEncontrado,
+    ErrorServicioExterno,
+    ErrorServicioNoDisponible,
+    ErrorSinPermiso,
 )
 
 logger = logging.getLogger(__name__)
@@ -73,12 +79,8 @@ def _extraer_codigos(respuesta: Any) -> list[str]:
     return codigos
 
 def _respuesta_invalida() -> ErrorDominio:
-    """ Genera un error de dominio indicando que la respuesta de la API de cupones es inválida. """
-    return ErrorDominio(
-        "La API de cupones devolvio una respuesta inesperada.",
-        codigo="CUPONES_API_RESPUESTA_INVALIDA",
-        http_status=502,
-    )
+    return ErrorServicioExterno("La API de cupones devolvio una respuesta inesperada.",
+                                codigo="CUPONES_API_RESPUESTA_INVALIDA")
 
 def _emitir_en_api(cliente: CuponesClient, gerente_id: str, cantidad: int, descuento: Decimal) -> Any:
     """ Emite la solicitud de cupones a la API de cupones. """
@@ -132,6 +134,7 @@ def _serializar(cupon: Cupon) -> dict[str, Any]:
         "usado": bool(cupon.usado),
         "usado_en": cupon.usado_en.isoformat() if cupon.usado_en else None,
         "vigente_hasta": cupon.vigente_hasta.isoformat() if cupon.vigente_hasta else None,
+        "estado": _estado(cupon),
     }
 
 def crear_cupones(
@@ -198,3 +201,156 @@ def _alertar_huerfanos(gerente_id: int, codigos: list[str], causa: Exception) ->
     logger.critical(
         "ORPHAN_VOUCHER_ALERT gerente_id=%s codigos=%s causa=%s", gerente_id, codigos, causa
     )
+
+def _estado(cupon: Cupon) -> str:
+    if cupon.usado:
+        return "usado"
+    if cupon.vigente_hasta is not None and cupon.vigente_hasta < datetime.now():
+        return "vencido"
+    if cupon.paciente_id is not None:
+        return "paciente"
+    if cupon.medico_id is not None:
+        return "medico"
+    return "disponible"
+
+def _traducir_error_api(exc: ClienteError, errores_por_status: dict[int, ErrorDominio] | None = None) -> ErrorDominio:
+    """Convierte un error del CuponesClient en un ErrorDominio.
+    errores_por_status: los 4xx que en esa operacion son una regla de negocio."""
+    if isinstance(exc, ClienteConexionError):
+        return ErrorServicioNoDisponible("No se pudo contactar al servicio de cupones. Intente nuevamente.",
+                                         codigo="CUPONES_API_NO_DISPONIBLE")
+    if isinstance(exc, ClienteServicioError):
+        return ErrorServicioExterno("El servicio de cupones no esta disponible en este momento.",
+                                    codigo="CUPONES_API_NO_DISPONIBLE", reintentable=True)
+    if isinstance(exc, ClienteAutenticacionError):
+        logger.error("[cupon_service] clave de API de cupones invalida: %s", exc)
+        return ErrorServicioExterno("Error de configuracion con el servicio de cupones.",
+                                    codigo="CUPONES_API_CONFIGURACION")
+    especial = (errores_por_status or {}).get(getattr(exc, "codigo_http", None))
+    return especial or ErrorServicioExterno("El servicio de cupones rechazo la solicitud.",
+                                            codigo="CUPONES_API_RECHAZO")
+
+def _guardar_asignacion(cupon_id: int, paso: str) -> None:
+    try:
+        cupon_repo.guardar_cambios()
+    except SQLAlchemyError as exc:
+        cupon_repo.deshacer_cambios()
+        logger.critical("VOUCHER_DESYNC_ALERT cupon_id=%s paso=%s causa=%s", cupon_id, paso, exc)
+        raise ErrorBaseDatos() from exc
+
+def _cupon_o_404(cupon_id: int) -> Cupon:
+    cupon = cupon_repo.buscar_cupon_para_asignar(cupon_id)
+    if cupon is None:
+        raise ErrorNoEncontrado("El cupon no existe.", codigo="CUPON_NO_ENCONTRADO")
+    return cupon
+
+
+def _no_disponible() -> ErrorConflicto:
+    return ErrorConflicto("El cupon ya fue asignado, usado o esta vencido.", codigo="CUPON_NO_DISPONIBLE")
+
+def asignar_cupon_a_medico(*, gerente_usuario_id: int, cupon_id: int, medico_id: int) -> dict[str, Any]:
+    # STEP A1: validacion (ninguna falla llama a la API)
+    gerente = cupon_repo.buscar_medico_por_usuario_id(gerente_usuario_id)
+    if gerente is None:
+        raise ErrorConflicto("El gerente medico no tiene perfil medico asociado.",
+                             codigo="PERFIL_GERENTE_INCOMPLETO")
+    cupon = _cupon_o_404(cupon_id)
+    if cupon.gerente_id != gerente.id:
+        raise ErrorSinPermiso("El cupon no pertenece a este gerente medico.",
+                              codigo="CUPON_NO_PERTENECE_AL_GERENTE")
+    if _estado(cupon) != "disponible":
+        raise _no_disponible()
+    medico = cupon_repo.buscar_medico_por_id(medico_id)
+    if medico is None:
+        raise ErrorNoEncontrado("El medico no existe.", codigo="MEDICO_NO_ENCONTRADO")
+    logger.info("[cupon_service] step=A1_validacion cupon_id=%s medico_id=%s", cupon.id, medico.id)
+
+    # STEP A2: API -> BD
+    _asignar_en_api("A2", lambda: CuponesClient().asignar_cupon_a_medico(
+        gerente_id=gerente.matricula, medico_id=medico.matricula, codigo=cupon.codigo))
+    cupon.medico_id = medico.id
+    _guardar_asignacion(cupon.id, "A2")
+    logger.info("[cupon_service] step=A2_asignado cupon_id=%s medico_id=%s", cupon.id, medico.id)
+    return _serializar(cupon)
+
+def asignar_cupon_a_paciente(*, medico_usuario_id: int, cupon_id: int, paciente_id: int) -> dict[str, Any]:
+    # STEP B1: validacion
+    medico = cupon_repo.buscar_medico_por_usuario_id(medico_usuario_id)
+    if medico is None:
+        raise ErrorConflicto("El usuario no tiene perfil medico asociado.",
+                             codigo="PERFIL_MEDICO_INCOMPLETO")
+    cupon = _cupon_o_404(cupon_id)
+    if cupon.medico_id != medico.id:
+        raise ErrorSinPermiso("El cupon no esta asignado a este medico.",
+                              codigo="CUPON_NO_PERTENECE_AL_MEDICO")
+    if _estado(cupon) != "medico":
+        raise _no_disponible()
+    paciente = cupon_repo.buscar_paciente_por_id(paciente_id)
+    if paciente is None:
+        raise ErrorNoEncontrado("El paciente no existe.", codigo="PACIENTE_NO_ENCONTRADO")
+    if paciente.medico_id != medico.id and not cupon_repo.existe_estudio_del_medico(paciente.id, medico.id):
+        raise ErrorSinPermiso("El paciente no esta vinculado a este medico.",
+                              codigo="PACIENTE_NO_VINCULADO")
+    if cupon_repo.paciente_tiene_cupon(paciente.id):
+        raise ErrorConflicto("El paciente ya tiene un cupon asignado.", codigo="PACIENTE_YA_TIENE_CUPON")
+    logger.info("[cupon_service] step=B1_validacion cupon_id=%s paciente_id=%s", cupon.id, paciente.id)
+
+    # STEP B2: API -> cupon + aviso -> un solo commit
+    _asignar_en_api("B2", lambda: CuponesClient().asignar_cupon_a_paciente(
+        medico_id=medico.matricula, paciente_id=str(paciente.id), codigo=cupon.codigo))
+    cupon.paciente_id = paciente.id
+    cupon_repo.crear_aviso(
+        usuario_id=paciente.usuario_id,
+        mensaje=(f"Tenes un cupon de descuento del {float(cupon.descuento_porcentaje):g}% para el pago "
+                 "de tu estudio. Lo vas a encontrar al momento de pagar."),
+    )
+    _guardar_asignacion(cupon.id, "B2")
+    logger.info("[cupon_service] step=B2_asignado cupon_id=%s paciente_id=%s", cupon.id, paciente.id)
+    return _serializar(cupon)
+
+def listar_cupones(*, usuario_id: int, rol: Rol) -> list[dict[str, Any]]:
+    medico = cupon_repo.buscar_medico_por_usuario_id(usuario_id)
+    if medico is None:
+        return []
+    cupones = cupon_repo.listar_cupones_de_medico(medico.id, incluir_creados=rol == Rol.GERENTE_MEDICO)
+    return [_serializar(c) for c in cupones]
+
+
+def listar_mis_cupones(*, paciente_usuario_id: int) -> list[dict[str, Any]]:
+    paciente = cupon_repo.buscar_paciente_por_usuario_id(paciente_usuario_id)
+    if paciente is None:
+        return []
+    return [
+        {
+            "id": c.id,
+            "codigo": c.codigo,
+            "descuento_porcentaje": float(c.descuento_porcentaje),
+            "vigente_hasta": c.vigente_hasta.isoformat() if c.vigente_hasta else None,
+        }
+        for c in cupon_repo.listar_cupones_sin_usar_de_paciente(paciente.id)
+    ]
+
+def _asignar_en_api(paso: str, llamada: Callable[[], bool]) -> None:
+    try:
+        ok = llamada()
+    except ClienteError as exc:
+        if isinstance(exc, ClienteConexionError):
+            logger.warning("[cupon_service] step=%s posible asignacion aplicada en la API (timeout)", paso)
+        especiales = {409: ErrorConflicto("El paciente ya tiene un cupon asignado.",
+                                          codigo="PACIENTE_YA_TIENE_CUPON")} if paso == "B2" else None
+        raise _traducir_error_api(exc, especiales) from exc
+    if not ok:
+        raise ErrorServicioExterno("El servicio de cupones rechazo la asignacion.",
+                                   codigo="CUPONES_API_RECHAZO")
+
+def listar_medicos_asignables(*, gerente_usuario_id: int) -> list[dict[str, Any]]:
+    return [
+        {
+            "id": m.id,
+            "nombre": m.usuario.nombre,
+            "apellido": m.usuario.apellido,
+            "matricula": m.matricula,
+            "es_usuario_actual": m.usuario_id == gerente_usuario_id,
+        }
+        for m in cupon_repo.listar_medicos()
+    ]

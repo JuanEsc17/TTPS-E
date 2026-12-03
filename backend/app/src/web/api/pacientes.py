@@ -1,7 +1,7 @@
 """Blueprint de pacientes (/api/v1/pacientes)."""
 from flask import Blueprint, g, jsonify, make_response, request, send_file
 from src.core.models import Rol
-from src.core.services import paciente_service
+from src.core.services import cupon_service, paciente_service
 from src.web.decorators.auth import requiere_sesion
 from src.web.validators.pacientes_validator import (
     AltaPacienteSchema,
@@ -47,6 +47,13 @@ def listar_mis_medicos_autorizados():
         usuario_actual_id=g.usuario_actual.id,
     )
     return _respuesta_privada(resultado, 200)
+
+
+@pacientes_bp.get("/mi-perfil/cupones")
+@requiere_sesion(roles=Rol.PACIENTE)
+def listar_mis_cupones():
+    cupones = cupon_service.listar_mis_cupones(paciente_usuario_id=g.usuario_actual.id)
+    return _respuesta_privada(cupones, 200)
 
 
 @pacientes_bp.post("/mi-perfil/medicos-autorizados")
