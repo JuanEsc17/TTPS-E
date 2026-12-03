@@ -1,5 +1,5 @@
 # WORKFLOW: Escenario 4 – Autorizar un estudio por obra social
-**Versión**: 1.1
+**Versión**: 1.2
 **Fecha**: 2026-11-17
 **Autor**: Workflow Architect
 **Estado**: Approved
@@ -295,6 +295,20 @@
 **Timeout**: `5s`
 **ON FAILURE**: No modifica el estado del `Estudio`.
 
+### 3. Frontend Administrativo -> Backend (Bandeja de autorizaciones pendientes)
+**Endpoint**: `GET /api/v1/autorizaciones/pendientes?dni=<opcional>` (rol `administrativo`, `FORBIDDEN_ROLE` si no)
+**Success response** (`200 OK`):
+```json
+{
+  "ok": true,
+  "data": [{
+    "estudio_id": 101, "es_pompe_urgente": false,
+    "paciente_nombre": "Martin Gomez", "paciente_dni": "30111333",
+    "obra_social": {"id": 5, "nombre": "OSDE", "porcentaje_cobertura": "80.00"},
+    "presupuesto_id": 33, "monto_total_usd": "560.00", "cobertura_estimada_usd": "448.00",
+    "autorizacion_id": 15, "solicitud_externa_id": "sol-981", "solicitada_en": "2026-12-01T10:00:00"
+  }]
+}
 ---
 
 ## Cleanup Inventory
@@ -347,3 +361,4 @@
 |---|---|---|
 | 2026-10-28 | Especificación inicial creada y verificada contra `app/src/core/models/economia.py` y `estudios.py`. | Marcada como `Approved`. |
 | 2026-11-17 | Actualizada con auditoría en `registro_modificaciones` sobre `Estudio` y campos `medio_pago`/`estado`/`cantidad_cuotas` en `Pago`. | Actualizada a v1.1. |
+| 2026-12-03 | Se agrega la bandeja GET /autorizaciones/pendientes que necesita el front | Actualizada a v1.2 |`. En [REGISTRY.md](docs/specs/REGISTRY.md), cambiá la versión del 04 a `1.2`.
