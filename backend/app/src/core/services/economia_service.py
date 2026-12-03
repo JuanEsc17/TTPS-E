@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import calendar
 import logging
-from collections.abc import Callable
+import os
+import re
+import time
+from collections.abc import Callable, Mapping
 from datetime import date, datetime
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
@@ -11,9 +14,13 @@ from uuid import uuid4
 
 from flask import current_app, has_app_context
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
-from src.clients import ClienteError, EmailClient, ObraSocialClient
+from src.clients import ClienteError, EmailClient, MercadoPagoClient, ObraSocialClient
 from src.clients.cupones_client import CuponesClient
-from src.clients.exceptions import ClienteValidacionError
+from src.clients.exceptions import (
+    ClienteConexionError,
+    ClienteServicioError,
+    ClienteValidacionError,
+)
 from src.core.models.economia import Cuota, Cupon, ObraSocial, Pago, Presupuesto
 from src.core.models.enums import (
     CanalAviso,
@@ -39,6 +46,7 @@ from src.core.services.excepciones import (
     ErrorConflicto,
     ErrorDatosInvalidos,
     ErrorDominio,
+    ErrorNoAutenticado,
     ErrorNoEncontrado,
     ErrorSinPermiso,
 )
@@ -54,6 +62,10 @@ def _usd(valor: Decimal) -> str:
 CENTAVO = Decimal("0.01")
 CUOTAS_MAXIMAS_DEFAULT = 12
 REINTENTOS_API_CUPONES = 2
+COTIZACION_USD_ARS_DEFAULT = Decimal("1200.00")
+BACKOFF_MERCADOPAGO_SEGUNDOS = (1.0, 2.0)
+_EXTERNAL_REFERENCE_RE = re.compile(r"^pago:(\d+):cuota:(\d+)$")
+_ESTADOS_CUOTA_PAGABLES = (EstadoCuota.PENDIENTE, EstadoCuota.VENCIDA, EstadoCuota.RECHAZADA)
 
 
 def _sumar_meses(base: date, meses: int) -> date:
@@ -91,6 +103,15 @@ def _cupones_caida() -> ErrorDominio:
     return ErrorDominio(
         "La API de cupones no está disponible. Intente nuevamente.",
         codigo="CUPONES_API_UNAVAILABLE", http_status=502, reintentable=True,
+    )
+
+
+def _mercadopago_caido(http_status: int = 502) -> ErrorDominio:
+    return ErrorDominio(
+        "MercadoPago no está disponible en este momento. Intente nuevamente.",
+        codigo="MERCADOPAGO_UNAVAILABLE",
+        http_status=http_status,
+        reintentable=True,
     )
     
 def _serializar_cuota(cuota: Cuota) -> dict[str, Any]:
@@ -383,15 +404,100 @@ class EconomiaService:
             ),
         }
 
-    # ================================================================== Escenario 06
+    # ================================================================== Escenario 06 / 38
     @staticmethod
-    def generar_checkout_cuota(cuota: Cuota) -> dict[str, str]:
-        """Escenario 38 (ADR-005): crea la preferencia de MercadoPago de la cuota, guarda
-        cuota.mp_preference_id y devuelve {mp_preference_id, init_point}. No hace commit."""
-        raise ErrorDominio(
-            "La integración con MercadoPago todavía no está disponible.",
-            codigo="MERCADOPAGO_UNAVAILABLE", http_status=502, reintentable=True,
+    def _config_o_env(clave: str, default: str = "") -> str:
+        if has_app_context():
+            valor = current_app.config.get(clave)
+            if valor is not None:
+                return str(valor).strip()
+        return os.environ.get(clave, default).strip()
+
+    @staticmethod
+    def _cotizacion_usd_ars() -> Decimal:
+        valor = EconomiaRepo.obtener_configuracion("cotizacion_usd_ars")
+        if valor is None:
+            return COTIZACION_USD_ARS_DEFAULT
+        try:
+            cotizacion = Decimal(str(valor).strip())
+            if cotizacion > 0:
+                return cotizacion
+        except (InvalidOperation, ValueError):
+            pass
+        logger.warning(
+            "[economia_service] configuracion cotizacion_usd_ars invalida (%r): uso %s",
+            valor,
+            COTIZACION_USD_ARS_DEFAULT,
         )
+        return COTIZACION_USD_ARS_DEFAULT
+
+    @classmethod
+    def _monto_ars(cls, monto_usd: Decimal) -> Decimal:
+        return (Decimal(monto_usd) * cls._cotizacion_usd_ars()).quantize(
+            CENTAVO, rounding=ROUND_HALF_UP
+        )
+
+    @classmethod
+    def generar_checkout_cuota(cls, cuota: Cuota) -> dict[str, str]:
+        """Escenario 38 STEP 2 (ADR-005): crea preferencia MP, actualiza cuota y NO hace commit."""
+        cliente = cls._resolver_cliente("MERCADOPAGO_CLIENT", MercadoPagoClient)
+        if cliente is None:
+            raise _mercadopago_caido()
+
+        pago = cuota.pago
+        estudio = pago.presupuesto.estudio
+        titulo = f"Estudio #{estudio.id} - Cuota {cuota.numero_cuota}/{pago.cantidad_cuotas}"
+        monto_ars = cls._monto_ars(cuota.monto_usd)
+        external_reference = f"pago:{pago.id}:cuota:{cuota.id}"
+        notification_url = cls._config_o_env("MERCADOPAGO_NOTIFICATION_URL")
+        frontend_url = cls._config_o_env("FRONTEND_URL", "http://localhost:5173").rstrip("/")
+        retorno = f"{frontend_url}/paciente/estudios/{estudio.id}/pago/retorno?cuota_id={cuota.id}"
+        back_urls = {"success": retorno, "failure": retorno, "pending": retorno}
+
+        en_testing = has_app_context() and bool(current_app.config.get("TESTING"))
+        preferencia: dict[str, str] | None = None
+        ultimo_error: Exception | None = None
+
+        for intento in range(len(BACKOFF_MERCADOPAGO_SEGUNDOS) + 1):
+            try:
+                preferencia = cliente.crear_preferencia(
+                    titulo=titulo,
+                    monto=monto_ars,
+                    external_reference=external_reference,
+                    notification_url=notification_url,
+                    back_urls=back_urls,
+                )
+                break
+            except (ClienteConexionError, ClienteServicioError, OSError) as exc:
+                ultimo_error = exc
+                logger.warning(
+                    "[mercadopago_client] STEP 2 fallo transitorio cuota_id=%s intento=%s: %s",
+                    cuota.id,
+                    intento + 1,
+                    type(exc).__name__,
+                )
+                if intento < len(BACKOFF_MERCADOPAGO_SEGUNDOS) and not en_testing:
+                    time.sleep(BACKOFF_MERCADOPAGO_SEGUNDOS[intento])
+            except ClienteError as exc:
+                logger.error(
+                    "[mercadopago_client] STEP 2 error no transitorio cuota_id=%s: %s",
+                    cuota.id,
+                    exc,
+                )
+                raise _mercadopago_caido() from exc
+
+        if preferencia is None:
+            raise _mercadopago_caido() from ultimo_error
+
+        cuota.mp_preference_id = preferencia["id"]
+        if cuota.estado == EstadoCuota.RECHAZADA:
+            cuota.estado = EstadoCuota.PENDIENTE
+        logger.info(
+            "[mercadopago_client] STEP 2 preferencia_cuota_creada cuota_id=%s pref=%s",
+            cuota.id,
+            cuota.mp_preference_id,
+        )
+        return {"mp_preference_id": preferencia["id"], "init_point": preferencia["init_point"]}
 
     @staticmethod
     def _cuotas_maximas() -> int:
@@ -689,3 +795,384 @@ class EconomiaService:
             ),
             "habilitado_sacar_turno": confirmado,
         }
+
+    # ================================================================== Escenario 38
+    @classmethod
+    def listar_cuotas_estudio(cls, *, estudio_id: int, usuario_actual_id: int) -> dict[str, Any]:
+        """GET /api/v1/estudios/{estudio_id}/cuotas para el Paciente titular."""
+        estudio = EconomiaRepo.obtener_estudio(estudio_id)
+        if estudio is None:
+            raise ErrorNoEncontrado(
+                f"El estudio #{estudio_id} no existe.",
+                codigo="ESTUDIO_NO_ENCONTRADO",
+            )
+        if estudio.paciente.usuario_id != usuario_actual_id:
+            raise ErrorSinPermiso("No es titular de este estudio.", codigo="FORBIDDEN_NOT_OWNER")
+
+        pago = EconomiaRepo.obtener_pago_vigente(estudio.presupuesto.id) if estudio.presupuesto else None
+        return {
+            "estudio_id": estudio.id,
+            "pago_id": pago.id if pago else None,
+            "estado_pago": pago.estado.value if pago else None,
+            "cantidad_cuotas": pago.cantidad_cuotas if pago else 0,
+            "cuotas": [_serializar_cuota(c) for c in pago.cuotas] if pago else [],
+        }
+
+    @classmethod
+    def pagar_cuota(cls, *, cuota_id: int, usuario_actual_id: int) -> dict[str, Any]:
+        """Escenario 38 STEP 1 + STEP 2: inicia pago en MercadoPago de una cuota >= 2."""
+        try:
+            cuota = EconomiaRepo.obtener_cuota_bloqueada(cuota_id)
+            if cuota is None:
+                raise ErrorNoEncontrado(
+                    f"La cuota #{cuota_id} no existe.",
+                    codigo="CUOTA_NO_ENCONTRADA",
+                )
+            pago = EconomiaRepo.obtener_pago_bloqueado(cuota.pago_id)
+            estudio = pago.presupuesto.estudio
+            if estudio.paciente.usuario_id != usuario_actual_id:
+                raise ErrorSinPermiso("No es titular de esta cuota.", codigo="FORBIDDEN_NOT_OWNER")
+
+            if (
+                pago.anulado
+                or pago.estado != EstadoPago.PARCIAL
+                or cuota.numero_cuota < 2
+                or cuota.estado not in _ESTADOS_CUOTA_PAGABLES
+            ):
+                raise ErrorConflicto(
+                    "La cuota no se encuentra disponible para el pago.",
+                    codigo="CUOTA_NO_PAGABLE",
+                )
+
+            logger.info(
+                "[economia_service] STEP 1 cuota_pago_iniciado cuota_id=%s pago_id=%s",
+                cuota.id,
+                pago.id,
+            )
+            checkout = cls.generar_checkout_cuota(cuota)
+            EconomiaRepo.guardar_cambios()
+        except ErrorDominio:
+            EconomiaRepo.deshacer_cambios()
+            raise
+        except SQLAlchemyError as exc:
+            EconomiaRepo.deshacer_cambios()
+            logger.error(
+                "[economia_service] ABORT_CLEANUP db_error cuota_id=%s: %s",
+                cuota_id,
+                type(exc).__name__,
+            )
+            raise ErrorBaseDatos() from exc
+
+        return {
+            "cuota_id": cuota.id,
+            "pago_id": pago.id,
+            "numero_cuota": cuota.numero_cuota,
+            "monto_usd": _usd(cuota.monto_usd),
+            "mp_preference_id": checkout["mp_preference_id"],
+            "init_point": checkout["init_point"],
+        }
+
+    @classmethod
+    def _registrar_aviso_cuota(
+        cls,
+        *,
+        estudio: Estudio,
+        asunto: str,
+        titulo: str,
+        mensaje: str,
+        destacado: list[str],
+        siguiente_paso: str,
+        referencia: str,
+        idempotency_key: str,
+    ) -> None:
+        u_pac = estudio.paciente.usuario
+        EconomiaRepo.crear_aviso(usuario_id=u_pac.id, mensaje=mensaje, canal=CanalAviso.APP)
+
+        enviado = False
+        cliente_mail = cls._resolver_cliente("EMAIL_CLIENT", EmailClient)
+        if cliente_mail is not None and u_pac.email:
+            cuerpo = formatear_correo(
+                titulo=titulo,
+                saludo=f"Estimado/a {u_pac.nombre} {u_pac.apellido},",
+                introduccion=mensaje,
+                destacado=destacado,
+                secciones=[("Cómo continuar", [siguiente_paso])],
+            )
+            try:
+                cliente_mail.enviar_aviso(
+                    asunto=asunto_correo(asunto),
+                    mensaje=cuerpo,
+                    destinatarios=[u_pac.email],
+                    referencia=referencia,
+                    idempotency_key=idempotency_key,
+                )
+                enviado = True
+            except (ClienteError, OSError) as exc:
+                logger.warning(
+                    "[economia_service] mail de cuota no enviado referencia=%s: %s",
+                    referencia,
+                    type(exc).__name__,
+                )
+
+        EconomiaRepo.crear_aviso(
+            usuario_id=u_pac.id,
+            mensaje=mensaje,
+            canal=CanalAviso.MAIL,
+            enviado=enviado,
+        )
+
+    @classmethod
+    def procesar_webhook_mercadopago(
+        cls,
+        *,
+        headers: Mapping[str, str],
+        payload: dict[str, Any] | None,
+        query_params: Mapping[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Escenario 38 STEP 3: webhook unico para todas las cuotas con firma HMAC e idempotencia."""
+        cuerpo = payload if isinstance(payload, dict) else {}
+        query = query_params or {}
+        datos_evento = cuerpo.get("data") if isinstance(cuerpo.get("data"), dict) else {}
+
+        tipo_evento = str(
+            cuerpo.get("type")
+            or cuerpo.get("topic")
+            or query.get("type")
+            or query.get("topic")
+            or ""
+        ).strip().lower()
+        data_id_raw = query.get("data.id") or datos_evento.get("id") or query.get("id") or ""
+        data_id = str(data_id_raw).strip() if data_id_raw is not None else ""
+
+        cliente = cls._resolver_cliente("MERCADOPAGO_CLIENT", MercadoPagoClient)
+        if cliente is None:
+            raise _mercadopago_caido(http_status=503)
+
+        if not cliente.validar_firma(headers, data_id):
+            encabezados_lower = {k.lower(): v for k, v in headers.items()}
+            logger.warning(
+                "[economia_service] STEP 3 firma_invalida tipo=%s data_id=%s "
+                "tiene_x_signature=%s tiene_x_request_id=%s",
+                tipo_evento or "desconocido",
+                data_id or "-",
+                bool(encabezados_lower.get("x-signature")),
+                bool(encabezados_lower.get("x-request-id")),
+            )
+            raise ErrorNoAutenticado(
+                "La firma del webhook de MercadoPago es inválida.",
+                codigo="INVALID_MERCADOPAGO_SIGNATURE",
+            )
+
+        if tipo_evento != "payment" or not data_id:
+            logger.info(
+                "[economia_service] STEP 3 webhook_ignorado tipo=%s",
+                tipo_evento or "desconocido",
+            )
+            return {"ignorado": True}
+
+        try:
+            pago_mp = cliente.obtener_pago(data_id)
+        except (ClienteError, OSError) as exc:
+            logger.error(
+                "[economia_service] STEP 3 error_consultar_pago payment_id=%s: %s",
+                data_id,
+                type(exc).__name__,
+            )
+            raise _mercadopago_caido(http_status=503) from exc
+
+        mp_payment_id = str(pago_mp.get("id") or data_id)
+        status = str(pago_mp.get("status") or "").strip().lower()
+        status_detail = str(pago_mp.get("status_detail") or "").strip() or None
+        ext_ref = str(pago_mp.get("external_reference") or "").strip()
+
+        coincidencia = _EXTERNAL_REFERENCE_RE.fullmatch(ext_ref)
+        if not coincidencia:
+            logger.error(
+                "[economia_service] ORPHAN_MP_PAYMENT_ALERT payment_id=%s external_reference=%r",
+                mp_payment_id,
+                ext_ref,
+            )
+            return {"huerfano": True}
+
+        ref_pago_id, ref_cuota_id = int(coincidencia.group(1)), int(coincidencia.group(2))
+
+        try:
+            cuota = EconomiaRepo.obtener_cuota_bloqueada(ref_cuota_id)
+            if cuota is None or cuota.pago_id != ref_pago_id:
+                logger.error(
+                    "[economia_service] ORPHAN_MP_PAYMENT_ALERT payment_id=%s pago_id=%s cuota_id=%s",
+                    mp_payment_id,
+                    ref_pago_id,
+                    ref_cuota_id,
+                )
+                return {"huerfano": True}
+
+            pago = EconomiaRepo.obtener_pago_bloqueado(cuota.pago_id)
+            estudio = EconomiaRepo.obtener_estudio_para_presupuesto(pago.presupuesto.estudio_id)
+
+            if cuota.estado == EstadoCuota.PAGADA:
+                logger.info(
+                    "[economia_service] STEP 3 webhook_idempotente payment_id=%s cuota_id=%s",
+                    mp_payment_id,
+                    cuota.id,
+                )
+                return {"duplicado": True}
+
+            if pago.anulado or cuota.estado == EstadoCuota.ANULADA:
+                logger.warning(
+                    "[economia_service] ORPHAN_MP_PAYMENT_ALERT cuota_anulada payment_id=%s cuota_id=%s",
+                    mp_payment_id,
+                    cuota.id,
+                )
+                return {"huerfano": True}
+
+            if status == "approved":
+                cuota.estado = EstadoCuota.PAGADA
+                cuota.mp_payment_id = mp_payment_id
+                cuota.mp_status_detail = status_detail
+                cuota.pagada_en = datetime.now()
+                if cuota.numero_cuota == 1:
+                    pago.mp_payment_id = mp_payment_id
+
+                todas_cuotas = EconomiaRepo.listar_cuotas_de_pago(pago.id)
+                if all(c.estado == EstadoCuota.PAGADA for c in todas_cuotas):
+                    pago.estado = EstadoPago.PAGADO
+                else:
+                    pago.estado = EstadoPago.PARCIAL
+
+                if cuota.numero_cuota == 1:
+                    cls.confirmar_primera_cuota(pago, cuota)
+                else:
+                    mensaje = (
+                        f"Se confirmó el pago de la cuota #{cuota.numero_cuota}/{pago.cantidad_cuotas} "
+                        f"de su Estudio #{estudio.id} (USD {_usd(cuota.monto_usd)})."
+                    )
+                    cls._registrar_aviso_cuota(
+                        estudio=estudio,
+                        asunto=f"Cuota #{cuota.numero_cuota} confirmada · Estudio #{estudio.id}",
+                        titulo="Pago de cuota confirmado",
+                        mensaje=mensaje,
+                        destacado=[
+                            f"Cuota: #{cuota.numero_cuota} de {pago.cantidad_cuotas}",
+                            f"Monto: USD {_usd(cuota.monto_usd)}",
+                            f"Estado del plan: {pago.estado.value}",
+                        ],
+                        siguiente_paso="Puede consultar el estado actualizado de sus cuotas en el portal.",
+                        referencia=f"CUOTA-{cuota.id}-PAGADA",
+                        idempotency_key=f"cuota-pagada-{cuota.id}-{mp_payment_id}",
+                    )
+            elif status in ("rejected", "cancelled"):
+                cuota.estado = EstadoCuota.RECHAZADA
+                cuota.mp_payment_id = mp_payment_id
+                cuota.mp_status_detail = status_detail
+                if cuota.numero_cuota == 1:
+                    pago.estado = EstadoPago.RECHAZADO
+                mensaje = (
+                    f"El pago de la cuota #{cuota.numero_cuota}/{pago.cantidad_cuotas} "
+                    f"de su Estudio #{estudio.id} fue rechazado por MercadoPago."
+                )
+                cls._registrar_aviso_cuota(
+                    estudio=estudio,
+                    asunto=f"Pago rechazado · Cuota #{cuota.numero_cuota} · Estudio #{estudio.id}",
+                    titulo="Pago rechazado",
+                    mensaje=mensaje,
+                    destacado=[
+                        f"Cuota: #{cuota.numero_cuota} de {pago.cantidad_cuotas}",
+                        f"Monto: USD {_usd(cuota.monto_usd)}",
+                    ],
+                    siguiente_paso="Ingrese al portal para reintentar el pago con MercadoPago.",
+                    referencia=f"CUOTA-{cuota.id}-RECHAZADA",
+                    idempotency_key=f"cuota-rechazada-{cuota.id}-{mp_payment_id}",
+                )
+            elif status in ("in_process", "pending"):
+                cuota.mp_payment_id = mp_payment_id
+                cuota.mp_status_detail = status_detail
+            else:
+                logger.warning(
+                    "[economia_service] STEP 3 estado_mp_no_manejado payment_id=%s status=%s cuota_id=%s",
+                    mp_payment_id,
+                    status,
+                    cuota.id,
+                )
+                return {"ignorado": True}
+
+            EconomiaRepo.guardar_cambios()
+        except ErrorDominio:
+            EconomiaRepo.deshacer_cambios()
+            raise
+        except Exception as exc:
+            EconomiaRepo.deshacer_cambios()
+            logger.error(
+                "[economia_service] ABORT_CLEANUP webhook payment_id=%s cuota_id=%s: %s",
+                mp_payment_id,
+                ref_cuota_id,
+                type(exc).__name__,
+            )
+            raise ErrorDominio(
+                "Error temporal al procesar el webhook de MercadoPago.",
+                codigo="WEBHOOK_PROCESSING_ERROR",
+                http_status=503,
+                reintentable=True,
+            ) from exc
+
+        logger.info(
+            "[economia_service] STEP 3 webhook_mercadopago payment_id=%s status=%s "
+            "cuota_id=%s pago_id=%s estado_pago=%s",
+            mp_payment_id,
+            status,
+            cuota.id,
+            pago.id,
+            pago.estado.value,
+        )
+        return {
+            "procesado": True,
+            "cuota_id": cuota.id,
+            "pago_id": pago.id,
+            "estado_cuota": cuota.estado.value,
+            "estado_pago": pago.estado.value,
+        }
+
+    @classmethod
+    def marcar_cuotas_vencidas(cls, *, hoy: date | None = None) -> dict[str, Any]:
+        """Escenario 38 STEP 4: marca como vencidas las cuotas impagas cuya fecha ya expiro."""
+        fecha_corte = hoy or date.today()
+        try:
+            cuotas = EconomiaRepo.listar_cuotas_vencibles(fecha_corte)
+            for cuota in cuotas:
+                cuota.estado = EstadoCuota.VENCIDA
+                pago = cuota.pago
+                estudio = pago.presupuesto.estudio
+                mensaje = (
+                    f"La cuota #{cuota.numero_cuota}/{pago.cantidad_cuotas} de su Estudio #{estudio.id} "
+                    f"(USD {_usd(cuota.monto_usd)}) venció el {cuota.fecha_vencimiento.isoformat()}. "
+                    "Puede abonarla desde el portal con MercadoPago."
+                )
+                cls._registrar_aviso_cuota(
+                    estudio=estudio,
+                    asunto=f"Cuota #{cuota.numero_cuota} vencida · Estudio #{estudio.id}",
+                    titulo="Recordatorio de cuota vencida",
+                    mensaje=mensaje,
+                    destacado=[
+                        f"Cuota: #{cuota.numero_cuota} de {pago.cantidad_cuotas}",
+                        f"Monto: USD {_usd(cuota.monto_usd)}",
+                        f"Vencimiento: {cuota.fecha_vencimiento.isoformat()}",
+                    ],
+                    siguiente_paso="Ingrese al portal para abonar la cuota pendiente con MercadoPago.",
+                    referencia=f"CUOTA-{cuota.id}-VENCIDA",
+                    idempotency_key=f"cuota-vencida-{cuota.id}-{fecha_corte.isoformat()}",
+                )
+            EconomiaRepo.guardar_cambios()
+        except SQLAlchemyError as exc:
+            EconomiaRepo.deshacer_cambios()
+            logger.error(
+                "[economia_service] ABORT_CLEANUP marcar_cuotas_vencidas: %s",
+                type(exc).__name__,
+            )
+            raise ErrorBaseDatos() from exc
+
+        logger.info(
+            "[economia_service] STEP 4 cuotas_vencidas_procesadas total=%s fecha_corte=%s",
+            len(cuotas),
+            fecha_corte.isoformat(),
+        )
+        return {"procesadas": len(cuotas), "fecha_corte": fecha_corte.isoformat()}

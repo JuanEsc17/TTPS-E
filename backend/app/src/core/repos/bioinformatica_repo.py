@@ -5,7 +5,7 @@ import re
 from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import exists, func, select
+from sqlalchemy import exists, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
@@ -403,6 +403,40 @@ def contar_avisos_no_leidos(usuario_id: int, *, canal: CanalAviso = CanalAviso.A
         Aviso.leido.is_(False),
     )
     return int(db.session.scalar(stmt) or 0)
+
+
+def obtener_aviso_usuario(
+    aviso_id: int,
+    usuario_id: int,
+    *,
+    canal: CanalAviso = CanalAviso.APP,
+) -> Aviso | None:
+    """Obtiene un aviso por ID validando titularidad del usuario y canal."""
+    stmt = select(Aviso).where(
+        Aviso.id == aviso_id,
+        Aviso.usuario_id == usuario_id,
+        Aviso.canal == canal,
+    )
+    return db.session.scalars(stmt).first()
+
+
+def marcar_todos_avisos_leidos(
+    usuario_id: int,
+    *,
+    canal: CanalAviso = CanalAviso.APP,
+) -> int:
+    """Marca como leidos todos los avisos no leidos del usuario en el canal indicado."""
+    stmt = (
+        update(Aviso)
+        .where(
+            Aviso.usuario_id == usuario_id,
+            Aviso.canal == canal,
+            Aviso.leido.is_(False),
+        )
+        .values(leido=True)
+    )
+    res = db.session.execute(stmt)
+    return int(res.rowcount or 0)
 
 
 def guardar_cambios() -> None:

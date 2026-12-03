@@ -1,11 +1,19 @@
 import { useState } from "react";
-import { Navigate, Link, useNavigate } from "react-router-dom"
+import { Navigate, Link, useLocation, useNavigate } from "react-router-dom"
 import { loginRequest } from "../api/auth"
 import FondoAdn from "../components/FondoAdn";
 import LogoAdn from "../components/LogoAdn";
 
+function rutaInternaSegura(ruta) {
+    return typeof ruta === "string" && ruta.startsWith("/") && !ruta.startsWith("//") && ruta !== "/login"
+        ? ruta
+        : null
+}
+
 export default function LoginPage({ sesion, onSesion }) {
     const navigate = useNavigate()
+    const location = useLocation()
+    const destinoRetorno = rutaInternaSegura(location.state?.from)
     const [email, setEmail] = useState("")
     const [password, setPassword] = useState("")
     const [mostrarPassword, setMostrarPassword] = useState(false)
@@ -13,7 +21,7 @@ export default function LoginPage({ sesion, onSesion }) {
     const [cargando, setCargando] = useState(false)
 
     if (sesion?.access_token) {
-        return <Navigate to={sesion.ruta_inicio || "/login"} replace />
+        return <Navigate to={destinoRetorno || sesion.ruta_inicio || "/login"} replace />
     }
 
     async function handleSubmit(e) {
@@ -45,7 +53,7 @@ export default function LoginPage({ sesion, onSesion }) {
             }
 
             onSesion(data)
-            navigate(data.ruta_inicio, { replace: true })
+            navigate(destinoRetorno || data.ruta_inicio, { replace: true })
         } catch (err) {
             setError(err.message)
         } finally {

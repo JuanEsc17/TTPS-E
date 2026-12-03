@@ -95,6 +95,49 @@ export async function listarAvisosRequest(
     };
 }
 
+export async function marcarAvisoLeidoRequest({ token, avisoId }) {
+    const resp = await fetchConTimeout(`/api/avisos/${avisoId}/leer`, {
+        token,
+        method: "PATCH",
+    });
+    if (!resp.ok) {
+        throw await parsearError(resp, "No se pudo marcar el aviso como leído.");
+    }
+    const data = await resp.json().catch(() => ({}));
+    if (!data.ok) {
+        const err = new Error(data.error || "No se pudo marcar el aviso como leído.");
+        err.code = data.code;
+        err.status = resp.status;
+        throw err;
+    }
+    return {
+        aviso_id: data.aviso_id,
+        leido: Boolean(data.leido),
+        no_leidos: Number(data.no_leidos) || 0,
+    };
+}
+
+export async function marcarTodosAvisosLeidosRequest(token) {
+    const resp = await fetchConTimeout("/api/avisos/leer-todos", {
+        token,
+        method: "PATCH",
+    });
+    if (!resp.ok) {
+        throw await parsearError(resp, "No se pudieron marcar los avisos como leídos.");
+    }
+    const data = await resp.json().catch(() => ({}));
+    if (!data.ok) {
+        const err = new Error(data.error || "No se pudieron marcar los avisos como leídos.");
+        err.code = data.code;
+        err.status = resp.status;
+        throw err;
+    }
+    return {
+        marcados: Number(data.marcados) || 0,
+        no_leidos: Number(data.no_leidos) || 0,
+    };
+}
+
 export async function listarMisEstudiosResultadosRequest(token, { signal } = {}) {
     const resp = await fetchConTimeout("/api/estudios/mis-estudios", { token, signal });
     if (!resp.ok) {

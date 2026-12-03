@@ -20,6 +20,7 @@ from .familiograma_client import (
     FamiliogramaClient,
 )
 from .fedex_client import FedExClient, FedexClient
+from .mercadopago_client import MercadoPagoClient
 from .obra_social_client import ObraSocialClient, ObrasSocialesClient
 from .optimizacion_client import OptimizacionClient
 from .snomed_client import SnomedClient
@@ -44,6 +45,7 @@ __all__ = [
     "FamiliogramaClient",
     "FedExClient",
     "FedexClient",
+    "MercadoPagoClient",
     "ObraSocialClient",
     "ObrasSocialesClient",
     "OptimizacionClient",

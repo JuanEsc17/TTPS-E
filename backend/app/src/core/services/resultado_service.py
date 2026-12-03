@@ -245,6 +245,13 @@ def preparar_resultado_en_transaccion(
         estudio.fecha_reevaluacion_vus = fecha_proximo_estudio
         fecha_vus_nueva = fecha_proximo_estudio.isoformat() if fecha_proximo_estudio else None
 
+        if diagnostico == ConclusionDiagnostica.VUS and fecha_proximo_estudio is not None:
+            motivo_auditoria = "Programación automática de nuevo estudio en 1 año por diagnóstico VUS"
+        elif fecha_vus_anterior is not None:
+            motivo_auditoria = "Resolución de diagnóstico VUS tras nuevo análisis"
+        else:
+            motivo_auditoria = "Carga de resultado bioinformatico"
+
         auditoria_service.registrar_modificacion(
             entidad_tipo=EntidadAuditable.ESTUDIO,
             entidad_id=estudio.id,
@@ -257,9 +264,15 @@ def preparar_resultado_en_transaccion(
                 "diagnostico": {"anterior": None, "nuevo": diagnostico.value},
                 "fecha_reevaluacion_vus": {"anterior": fecha_vus_anterior, "nuevo": fecha_vus_nueva},
             },
-            motivo="Carga de resultado bioinformatico",
+            motivo=motivo_auditoria,
             ip_origen=ip_origen,
         )
+        if diagnostico == ConclusionDiagnostica.VUS and fecha_proximo_estudio is not None:
+            logger.info(
+                "[resultado_service] STEP 1 vus_fecha_anual_guardada estudio_id=%s fecha=%s",
+                estudio.id,
+                fecha_vus_nueva,
+            )
 
         aviso_texto = (
             f"El resultado del estudio #{estudio.id} ya esta disponible (diagnostico: {diagnostico.value})."
@@ -828,6 +841,64 @@ def listar_avisos_usuario(
             }
             for a in avisos
         ],
+    }
+
+
+def marcar_aviso_leido(*, aviso_id: int, usuario: Usuario) -> dict[str, Any]:
+    """Marca un aviso individual del usuario como leido (idempotente) y devuelve no_leidos."""
+    aviso = bioinformatica_repo.obtener_aviso_usuario(
+        aviso_id,
+        usuario.id,
+        canal=CanalAviso.APP,
+    )
+    if aviso is None:
+        raise ErrorDominio(
+            "El aviso solicitado no existe.",
+            codigo="AVISO_NO_ENCONTRADO",
+            http_status=404,
+        )
+
+    if not aviso.leido:
+        aviso.leido = True
+        try:
+            bioinformatica_repo.guardar_cambios()
+        except SQLAlchemyError as exc:
+            bioinformatica_repo.deshacer_cambios()
+            raise ErrorDominio(
+                "No se pudo actualizar el estado del aviso.",
+                codigo="DB_ERROR",
+                http_status=500,
+                reintentable=True,
+            ) from exc
+
+    no_leidos = bioinformatica_repo.contar_avisos_no_leidos(usuario.id, canal=CanalAviso.APP)
+    return {
+        "aviso_id": aviso.id,
+        "leido": True,
+        "no_leidos": no_leidos,
+    }
+
+
+def marcar_todos_avisos_leidos(*, usuario: Usuario) -> dict[str, Any]:
+    """Marca como leidos todos los avisos en aplicacion del usuario autenticado."""
+    try:
+        marcados = bioinformatica_repo.marcar_todos_avisos_leidos(
+            usuario.id,
+            canal=CanalAviso.APP,
+        )
+        bioinformatica_repo.guardar_cambios()
+    except SQLAlchemyError as exc:
+        bioinformatica_repo.deshacer_cambios()
+        raise ErrorDominio(
+            "No se pudieron marcar los avisos como leidos.",
+            codigo="DB_ERROR",
+            http_status=500,
+            reintentable=True,
+        ) from exc
+
+    return {
+        "marcados": marcados,
+        "no_leidos": 0,
     }
 
 

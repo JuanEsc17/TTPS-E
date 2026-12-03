@@ -7,6 +7,7 @@ import LogoAdn from "./LogoAdn";
 const MENU_POR_ROL = {
     paciente: [
         { to: "/paciente/estudios", label: "Mis estudios" },
+        { to: "/seguimiento-vus", label: "Seguimiento VUS" },
         { to: "/paciente/mis-turnos", label: "Mis turnos" },
         { to: "/paciente/medicos-autorizados", label: "Médicos autorizados" },
         { to: "/chatbot", label: "Asistente de patologías" },
@@ -14,6 +15,7 @@ const MENU_POR_ROL = {
     ],
     medico: [
         { to: "/medico/estudios", label: "Estudios" },
+        { to: "/seguimiento-vus", label: "Seguimiento VUS" },
         { to: "/medico/pacientes", label: "Pacientes" },
         { to: "/medico/pacientes/nuevo", label: "Alta de paciente" },
         { to: "/medico/cupones", label: "Cupones" },
@@ -23,6 +25,7 @@ const MENU_POR_ROL = {
         { to: "/gerencia/cupones", label: "Crear cupones" },
         { to: "/medico/cupones", label: "Cartera de cupones" },
         { to: "/medico/estudios", label: "Estudios" },
+        { to: "/seguimiento-vus", label: "Seguimiento VUS" },
         { to: "/medico/pacientes", label: "Pacientes" },
     ],
     administrativo: [
@@ -30,13 +33,16 @@ const MENU_POR_ROL = {
         { to: "/administracion/muestras", label: "Registro de muestras" },
         { to: "/administracion/sample-sets", label: "Sample sets" },
         { to: "/administracion/remuestreos", label: "Remuestreos" },
-        { to: "/administracion/estudios", label: "Carga de datos ACTG" }],
+        { to: "/administracion/estudios", label: "Carga de datos ACTG" },
+        { to: "/seguimiento-vus", label: "Seguimiento VUS" },
+    ],
     bioinformatico: [{ to: "/bioinformatica/cola", label: "Estudios en análisis" }],
     transportista: [{ to: "/transporte/orden-del-dia", label: "Orden diaria" }],
     admin_general: [
         { to: "/admin/dashboard", label: "Panel general" },
+        { to: "/seguimiento-vus", label: "Seguimiento VUS" },
         { to: "/admin/gerentes-medicos/nuevo", label: "Alta gerente médico" },
-        { to: "/admin/administrativos/nuevo", label: "Alta administrativo" }
+        { to: "/admin/administrativos/nuevo", label: "Alta administrativo" },
     ],
 };
 
@@ -59,10 +65,10 @@ function obtenerIniciales(usuario) {
 export default function Layout({ sesion, onCerrarSesion }) {
     const [menuAbierto, setMenuAbierto] = useState(false);
     const [cerrando, setCerrando] = useState(false);
-    const { pathname } = useLocation();
+    const { pathname, search } = useLocation();
 
     if (!sesion?.access_token) {
-        return <Navigate to="/login" replace />;
+        return <Navigate to="/login" state={{ from: `${pathname}${search}` }} replace />;
     }
 
     async function handleCerrarSesion() {

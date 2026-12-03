@@ -11,12 +11,15 @@ export function obtenerDispositivoId() {
 }
 
 export function guardarSesion(sesion) {
-    sessionStorage.setItem(KEY_SESION, JSON.stringify(sesion))
+    // localStorage sobrevive redirecciones cross-origin con COOP (ej. retorno de MercadoPago)
+    localStorage.setItem(KEY_SESION, JSON.stringify(sesion))
+    sessionStorage.removeItem(KEY_SESION)
 }
 
 export function leerSesion() {
     try {
-        return JSON.parse(sessionStorage.getItem(KEY_SESION) || "null")
+        const raw = localStorage.getItem(KEY_SESION) || sessionStorage.getItem(KEY_SESION)
+        return JSON.parse(raw || "null")
     } catch {
         return null
     }
@@ -70,6 +73,7 @@ export async function cambiarPasswordInicialRequest({
 }
 
 export function limpiarSesion() {
+    localStorage.removeItem(KEY_SESION)
     sessionStorage.removeItem(KEY_SESION)
 }
 

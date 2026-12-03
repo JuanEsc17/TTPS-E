@@ -6,6 +6,12 @@ import {
     listarEstudiosRequest,
 } from "../api/estudios";
 
+function formatearSoloFecha(isoDate) {
+    if (!isoDate) return "";
+    const partes = String(isoDate).split("-");
+    return partes.length === 3 ? `${partes[2]}/${partes[1]}/${partes[0]}` : isoDate;
+}
+
 export default function EstudiosMedicoPage({ sesion }) {
     const [estudios, setEstudios] = useState([]);
     const [cargando, setCargando] = useState(true);
@@ -93,12 +99,20 @@ export default function EstudiosMedicoPage({ sesion }) {
                         Estudios de exoma clínico
                     </h1>
                 </div>
-                <Link
-                    to="/medico/estudios/nuevo"
-                    className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#0B4F8A] to-[#0E7490] px-4 py-2.5 text-sm font-medium text-white shadow-sm transition hover:from-[#093E6D] hover:to-[#0B5E75]"
-                >
-                    + Solicitar nuevo estudio
-                </Link>
+                <div className="flex flex-wrap items-center gap-2">
+                    <Link
+                        to="/seguimiento-vus"
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-900 transition hover:bg-amber-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B4F8A]"
+                    >
+                        Agenda VUS
+                    </Link>
+                    <Link
+                        to="/medico/estudios/nuevo"
+                        className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#0B4F8A] to-[#0E7490] px-4 py-2.5 text-sm font-medium text-white shadow-sm transition hover:from-[#093E6D] hover:to-[#0B5E75]"
+                    >
+                        + Solicitar nuevo estudio
+                    </Link>
+                </div>
             </div>
 
             <section className="tarjeta-cristal">
@@ -139,7 +153,7 @@ export default function EstudiosMedicoPage({ sesion }) {
                                         <th className="pb-3 pr-4">Cobertura</th>
                                         <th className="pb-3 pr-4">Genes</th>
                                         <th className="pb-3 pr-4">Estado</th>
-                                        <th className="pb-3 text-right">Familiares vinculados</th>
+                                        <th className="pb-3 text-right">Acciones</th>
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-200/60">
@@ -170,18 +184,35 @@ export default function EstudiosMedicoPage({ sesion }) {
                                                 )}
                                             </td>
                                             <td className="py-3 pr-4">
-                                                <span className="inline-flex rounded-full bg-[#EAF2FA] px-2.5 py-0.5 text-[11px] font-semibold text-[#0B4F8A]">
-                                                    {est.estado}
-                                                </span>
+                                                <div className="flex flex-wrap items-center gap-1.5">
+                                                    <span className="inline-flex rounded-full bg-[#EAF2FA] px-2.5 py-0.5 text-[11px] font-semibold text-[#0B4F8A]">
+                                                        {est.estado}
+                                                    </span>
+                                                    {est.fecha_reevaluacion_vus && (
+                                                        <span className="inline-flex rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                                                            VUS · {formatearSoloFecha(est.fecha_reevaluacion_vus)}
+                                                        </span>
+                                                    )}
+                                                </div>
                                             </td>
                                             <td className="py-3 text-right">
-                                                <button
-                                                    type="button"
-                                                    onClick={() => abrirVinculosFamiliares(est)}
-                                                    className="rounded-lg border border-[#0B4F8A]/30 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0B4F8A] transition hover:bg-[#EAF2FA]"
-                                                >
-                                                    Ver vinculados
-                                                </button>
+                                                <div className="flex flex-wrap justify-end gap-1.5">
+                                                    {est.estado === "Resultado cargado" && (
+                                                        <Link
+                                                            to={`/estudios/${est.estudio_id}/resultado`}
+                                                            className="rounded-lg bg-[#0B4F8A] px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-[#093E6D]"
+                                                        >
+                                                            Ver resultado
+                                                        </Link>
+                                                    )}
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => abrirVinculosFamiliares(est)}
+                                                        className="rounded-lg border border-[#0B4F8A]/30 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0B4F8A] transition hover:bg-[#EAF2FA]"
+                                                    >
+                                                        Ver vinculados
+                                                    </button>
+                                                </div>
                                             </td>
                                         </tr>
                                     ))}
