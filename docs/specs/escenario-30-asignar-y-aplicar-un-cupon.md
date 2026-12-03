@@ -1,6 +1,6 @@
 # WORKFLOW: Escenario 30 – Asignar y aplicar un cupón
-**Versión**: 2.0
-**Fecha**: 2026-12-01
+**Versión**: 2.1
+**Fecha**: 2026-12-03
 **Autor**: Workflow Architect
 **Estado**: Approved
 **Implementa**: `.ai/3-Escenarios.md#Escenario-30`
@@ -61,8 +61,7 @@
 
 - Flujo A: sesión activa con `Rol.GERENTE_MEDICO` y perfil `Medico` (con `matricula`).
 - Flujo B: sesión activa con `Rol.MEDICO` o `Rol.GERENTE_MEDICO` y perfil `Medico`.
-- Consultas: `Rol.GERENTE_MEDICO`/`Rol.MEDICO` (`GET /cupones`) o `Rol.PACIENTE` (`GET /pacientes/mi-perfil/cupones`).
-- **Identificadores enviados a la `API de cupones`** (la API guarda strings y no los verifica, `API_Cupones.md`): gerente y médico = `Medico.matricula` (como el Escenario 29); paciente = `str(Paciente.id)` (como el canje del Escenario 06). Deben ser los mismos en los tres escenarios o el canje del 06 falla.
+- Consultas: `Rol.GERENTE_MEDICO`/`Rol.MEDICO` (`GET /cupones`), `Rol.GERENTE_MEDICO` (`GET /cupones/medicos`) o `Rol.PACIENTE` (`GET /pacientes/mi-perfil/cupones`).- **Identificadores enviados a la `API de cupones`** (la API guarda strings y no los verifica, `API_Cupones.md`): gerente y médico = `Medico.matricula` (como el Escenario 29); paciente = `str(Paciente.id)` (como el canje del Escenario 06). Deben ser los mismos en los tres escenarios o el canje del 06 falla.
 
 ---
 
@@ -70,7 +69,7 @@
 
 1. **Flujo A**: `POST /api/v1/cupones/{cupon_id}/asignar-medico`, body `{"medico_id": <int>}`.
 2. **Flujo B**: `POST /api/v1/cupones/{cupon_id}/asignar-paciente`, body `{"paciente_id": <int>}`.
-3. **Consultas**: `GET /api/v1/cupones` y `GET /api/v1/pacientes/mi-perfil/cupones`.
+3. **Consultas**: `GET /api/v1/cupones`, `GET /api/v1/cupones/medicos` y `GET /api/v1/pacientes/mi-perfil/cupones`.
 
 ---
 
@@ -157,6 +156,7 @@
    - Cada ítem incluye `estado` derivado: `usado` > `vencido` > `paciente` > `medico` > `disponible` (se evalúa en ese orden).
    - Orden: `id` descendente.
 2. `GET /api/v1/pacientes/mi-perfil/cupones` (`PACIENTE`): sus cupones con `usado = False`, con `codigo`, `descuento_porcentaje` y `vigente_hasta`. Respuesta con `Cache-Control: private, no-store`.
+3. `GET /api/v1/cupones/medicos` (`GERENTE_MEDICO`): todos los `Médicos` (incluido el propio `Gerente médico`) para elegir el destino del Flujo A. Cada ítem: `id`, `nombre`, `apellido`, `matricula` y `es_usuario_actual` (`true` solo para el perfil `Medico` del usuario autenticado; el front lo usa para saber qué cupones en estado `medico` puede pasar a un `Paciente`). Orden: `apellido`, `nombre`.
 **Output on FAILURE**: `401` sin sesión; `403 FORBIDDEN_ROLE` con otro rol.
 
 ---
@@ -217,8 +217,21 @@ Cupon (cupones / API de cupones):
 ```json
 { "ok": true, "data": [ { "id": 105, "codigo": "53399388", "descuento_porcentaje": 20.0, "vigente_hasta": "2026-12-31T23:59:59" } ] }
 ```
+### 5. Gerente -> Backend: médicos asignables
+**Endpoint**: `GET /api/v1/cupones/medicos`
+**Success** (`200 OK`):
+```json
+{
+  "ok": true,
+  "data": [
+    { "id": 4, "nombre": "Ana", "apellido": "García", "matricula": "MP-G1", "es_usuario_actual": true },
+    { "id": 12, "nombre": "Luis", "apellido": "Pérez", "matricula": "MP-A1", "es_usuario_actual": false }
+  ]
+}
+```
+**Failure**: `401` sin sesión; `403 FORBIDDEN_ROLE` con otro rol.
 
-### 5. Backend -> `API de cupones` (`API_Cupones.md`)
+### 6. Backend -> `API de cupones` (`API_Cupones.md`)
 | Operación | Body | Éxito | Errores relevantes |
 |---|---|---|---|
 | `POST /asignar_cupon_a_medico` | `{p_gerente_id, p_medico_id, p_codigo}` | `true` | `400`/`404` estado o actor no corresponde |
@@ -274,6 +287,8 @@ Cupon (cupones / API de cupones):
 | **TC-21** Listar como médico | | Solo los asignados a él. |
 | **TC-22** Listar como paciente | `GET /cupones`. | `403 FORBIDDEN_ROLE`. |
 | **TC-23** Mis cupones | Paciente. | Solo los suyos no usados, con código; `Cache-Control: private, no-store`. |
+| **TC-24** Listar médicos asignables | Gerente. | `200`; incluye a todos los médicos; solo el propio perfil con `es_usuario_actual = true`. |
+| **TC-25** Médicos asignables solo gerente | Médico / paciente. | `403 FORBIDDEN_ROLE`. |
 
 ---
 
@@ -296,3 +311,4 @@ Cupon (cupones / API de cupones):
 | 2026-10-28 | Especificación inicial creada. | Aprobada. |
 | 2026-11-17 | Adaptada al pago en cuotas con `MercadoPago` (Esc. 06 v2.0). | Actualizada a v1.1. |
 | 2026-12-01 | RC-1 a RC-4: la aplicación duplicaba (y contradecía) al Escenario 06; endpoints de la API inexistentes; regla de un cupón por paciente; códigos de error. | v2.0: alcance reducido a la asignación y consultas; aplicación remitida al 06; endpoints y reglas según `API_Cupones.md`. |
+| 2026-12-03 | El `Gerente médico` no tenía cómo listar `Médicos` para elegir el destino del Flujo A (`GET /medicos` es exclusivo de `Rol.PACIENTE`, Escenario 40). | v2.1: se agrega `GET /cupones/medicos` (STEP C.3, Handoff 5, TC-24/TC-25) con `es_usuario_actual`. |
