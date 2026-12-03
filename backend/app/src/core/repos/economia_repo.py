@@ -5,7 +5,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import contains_eager, joinedload
+from sqlalchemy.orm import contains_eager, joinedload, selectinload
 from src.core.database import db
 from src.core.models.configuracion import Configuracion
 from src.core.models.economia import (
@@ -218,6 +218,40 @@ class EconomiaRepo:
             .order_by(Cuota.fecha_vencimiento.asc(), Cuota.id.asc())
         )
         return list(db.session.scalars(stmt).all())
+
+    # ================================================================== Escenario 04
+    @staticmethod
+    def listar_estudios_pendientes_autorizacion(dni: str | None = None) -> list[Estudio]:
+        """Bandeja del administrativo: estudios esperando la decision de la obra social."""
+        stmt = (
+            select(Estudio)
+            .join(Estudio.paciente)
+            .options(
+                contains_eager(Estudio.paciente).joinedload(Paciente.usuario),
+                joinedload(Estudio.obra_social),
+                joinedload(Estudio.presupuesto),
+                selectinload(Estudio.autorizaciones),
+            )
+            .where(Estudio.estado == EstadoEstudio.PENDIENTE_AUTORIZACION)
+            .order_by(Estudio.es_pompe_urgente.desc(), Estudio.created_at.asc(), Estudio.id.asc())
+        )
+        if dni:
+            stmt = stmt.where(Paciente.dni.contains(dni))
+        return list(db.session.scalars(stmt).unique().all())
+
+    @staticmethod
+    def obtener_autorizacion_pendiente(estudio_id: int) -> Autorizacion | None:
+        """Ultima autorizacion PENDIENTE del estudio, bloqueada para que dos admins no la resuelvan a la vez."""
+        stmt = (
+            select(Autorizacion)
+            .where(
+                Autorizacion.estudio_id == estudio_id,
+                Autorizacion.resultado == ResultadoAutorizacion.PENDIENTE,
+            )
+            .order_by(Autorizacion.id.desc())
+            .with_for_update()
+        )
+        return db.session.scalars(stmt).first()
 
     @staticmethod
     def guardar_cambios() -> None:

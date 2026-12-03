@@ -21,7 +21,7 @@ from src.clients.exceptions import (
     ClienteServicioError,
     ClienteValidacionError,
 )
-from src.core.models.economia import Cuota, Cupon, ObraSocial, Pago, Presupuesto
+from src.core.models.economia import Autorizacion, Cuota, Cupon, ObraSocial, Pago, Presupuesto
 from src.core.models.enums import (
     CanalAviso,
     EntidadAuditable,
@@ -29,6 +29,7 @@ from src.core.models.enums import (
     EstadoEstudio,
     EstadoPago,
     MedioPago,
+    ResultadoAutorizacion,
     TipoAccionAuditoria,
     TipoPago,
 )
@@ -113,6 +114,30 @@ def _mercadopago_caido(http_status: int = 502) -> ErrorDominio:
         http_status=http_status,
         reintentable=True,
     )
+
+BACKOFF_CUPONES_SEGUNDOS = (1.0, 2.0)
+
+MENSAJE_OS_AUTORIZADO = (
+    "Su estudio #{id} fue autorizado por la obra social. "
+    "Ya puede solicitar su turno de extracción."
+)
+MENSAJE_OS_RECHAZADO = (
+    "Su estudio #{id} fue rechazado por la obra social. Puede presentar una demanda "
+    "con decisión judicial favorable en PDF para solicitar la reautorización."
+)
+
+
+def _error_cupon_no_vigente() -> ErrorDatosInvalidos:
+    """Codigo propio del Esc. 04 (la spec pide CUPON_NO_VIGENTE, no el del 06)."""
+    return ErrorDatosInvalidos(
+        "El cupón no existe, pertenece a otro paciente o no está vigente.",
+        codigo="CUPON_NO_VIGENTE",
+    )
+
+
+def _ultima_autorizacion_pendiente(estudio: Estudio) -> Autorizacion | None:
+    pendientes = [a for a in estudio.autorizaciones if a.resultado == ResultadoAutorizacion.PENDIENTE]
+    return max(pendientes, key=lambda a: a.id, default=None)
     
 def _serializar_cuota(cuota: Cuota) -> dict[str, Any]:
     return {
@@ -1176,3 +1201,301 @@ class EconomiaService:
             fecha_corte.isoformat(),
         )
         return {"procesadas": len(cuotas), "fecha_corte": fecha_corte.isoformat()}
+
+    # ================================================================== Escenario 04
+    @staticmethod
+    def listar_pendientes_autorizacion(*, dni: str | None = None) -> list[dict[str, Any]]:
+        """Bandeja del Administrativo: estudios en Pendiente de autorizacion."""
+        resultado: list[dict[str, Any]] = []
+        for estudio in EconomiaRepo.listar_estudios_pendientes_autorizacion(dni=dni):
+            u_pac = estudio.paciente.usuario
+            obra_social = estudio.obra_social
+            presupuesto = estudio.presupuesto
+            autorizacion = _ultima_autorizacion_pendiente(estudio)
+            cobertura = None
+            if obra_social is not None and presupuesto is not None:
+                cobertura = (
+                    presupuesto.monto_total_usd * obra_social.porcentaje_cobertura / Decimal(100)
+                ).quantize(CENTAVO, rounding=ROUND_HALF_UP)
+            resultado.append({
+                "estudio_id": estudio.id,
+                "es_pompe_urgente": estudio.es_pompe_urgente,
+                "paciente_nombre": f"{u_pac.nombre} {u_pac.apellido}".strip(),
+                "paciente_dni": estudio.paciente.dni,
+                "obra_social": (
+                    {
+                        "id": obra_social.id,
+                        "nombre": obra_social.nombre,
+                        "porcentaje_cobertura": _usd(obra_social.porcentaje_cobertura),
+                    }
+                    if obra_social else None
+                ),
+                "presupuesto_id": presupuesto.id if presupuesto else None,
+                "monto_total_usd": _usd(presupuesto.monto_total_usd) if presupuesto else None,
+                "cobertura_estimada_usd": _usd(cobertura) if cobertura is not None else None,
+                "autorizacion_id": autorizacion.id if autorizacion else None,
+                "solicitud_externa_id": autorizacion.solicitud_externa_id if autorizacion else None,
+                "solicitada_en": autorizacion.fecha.isoformat() if autorizacion and autorizacion.fecha else None,
+            })
+        return resultado
+
+    @classmethod
+    def _calcular_importes_obra_social(
+        cls, estudio: Estudio, codigo_cupon: str | None
+    ) -> tuple[Decimal, Decimal, Decimal, Cupon | None]:
+        """STEP 2B: cobertura OS + cupon acumulable. Devuelve (cobertura, descuento, monto, cupon)."""
+        total = estudio.presupuesto.monto_total_usd
+        porcentaje = estudio.obra_social.porcentaje_cobertura
+        cobertura = (total * porcentaje / Decimal(100)).quantize(CENTAVO, rounding=ROUND_HALF_UP)
+
+        cupon: Cupon | None = None
+        descuento = Decimal("0.00")
+        if codigo_cupon:
+            try:
+                cupon = cls._validar_cupon(codigo_cupon, estudio)
+            except ErrorDatosInvalidos as exc:
+                raise _error_cupon_no_vigente() from exc
+            descuento_bruto = (total * cupon.descuento_porcentaje / Decimal(100)).quantize(
+                CENTAVO, rounding=ROUND_HALF_UP)
+            descuento = min(total - cobertura, descuento_bruto)
+
+        monto = total - descuento
+        return cobertura, descuento, monto, cupon
+
+    @classmethod
+    def _consumir_cupon_obra_social(cls, cupon: Cupon, estudio: Estudio) -> None:
+        """STEP 3: marca el cupon usado y lo vence en la API (2 reintentos, backoff 1s/2s)."""
+        cupon.usado = True
+        cupon.usado_en = datetime.now()
+        cliente = cls._resolver_cliente("CUPONES_CLIENT", CuponesClient)
+        if cliente is None:
+            return
+        for intento in range(REINTENTOS_API_CUPONES + 1):
+            try:
+                cliente.canjear_cupon(paciente_id=str(estudio.paciente_id), codigo=cupon.codigo)
+                return
+            except ClienteValidacionError as exc:
+                raise _error_cupon_no_vigente() from exc
+            except (ClienteError, OSError) as exc:
+                logger.warning("[economia_service] STEP 3 canje cupon fallo intento=%s: %s",
+                               intento + 1, type(exc).__name__)
+                if intento < REINTENTOS_API_CUPONES:
+                    time.sleep(BACKOFF_CUPONES_SEGUNDOS[intento])
+        raise _cupones_caida()
+
+    @classmethod
+    def _enviar_mail_autorizacion(cls, estudio: Estudio, autorizada: bool, mensaje: str) -> bool:
+        """STEP 4: mail no bloqueante. Si falla, el aviso MAIL queda enviado=False para reintento."""
+        cliente = cls._resolver_cliente("EMAIL_CLIENT", EmailClient)
+        u_pac = estudio.paciente.usuario
+        if cliente is None or not u_pac.email:
+            return False
+        titulo = "Estudio autorizado" if autorizada else "Estudio rechazado por la obra social"
+        siguiente_paso = (
+            "Ingrese al portal para sacar su turno de extracción."
+            if autorizada
+            else "Desde el portal puede cargar la decisión judicial favorable (PDF) para pedir la reautorización."
+        )
+        cuerpo = formatear_correo(
+            titulo=titulo,
+            saludo=f"Estimado/a {u_pac.nombre} {u_pac.apellido},",
+            introduccion=mensaje,
+            destacado=[f"Obra social: {estudio.obra_social.nombre}", f"Estado: {estudio.estado.value}"],
+            secciones=[("Cómo continuar", [siguiente_paso])],
+        )
+        try:
+            cliente.enviar_aviso(
+                asunto=asunto_correo(f"{titulo} · Estudio #{estudio.id}"),
+                mensaje=cuerpo,
+                destinatarios=[u_pac.email],
+                referencia=f"AUTORIZACION-{estudio.id}",
+                idempotency_key=f"autorizacion-{estudio.id}-{estudio.estado.value}",
+            )
+            return True
+        except (ClienteError, OSError) as exc:
+            logger.warning("[economia_service] STEP 4 mail no enviado estudio_id=%s: %s",
+                           estudio.id, type(exc).__name__)
+            return False
+
+    @classmethod
+    def registrar_autorizacion(
+        cls,
+        *,
+        estudio_id: int,
+        usuario_actual_id: int,
+        resultado: ResultadoAutorizacion,
+        solicitud_externa_id: str | None = None,
+        codigo_cupon: str | None = None,
+    ) -> dict[str, Any]:
+        """Escenario 04: el Administrativo carga la decision de la obra social."""
+        autorizada = resultado == ResultadoAutorizacion.AUTORIZADA
+        try:
+            # ---------- STEP 1: validaciones con lock ----------
+            estudio = EconomiaRepo.obtener_estudio_para_presupuesto(estudio_id)
+            if estudio is None:
+                raise ErrorNoEncontrado(f"El estudio #{estudio_id} no existe.",
+                                        codigo="ESTUDIO_NO_ENCONTRADO")
+            if estudio.presupuesto is None or estudio.obra_social is None:
+                raise ErrorDatosInvalidos(
+                    "El estudio no tiene presupuesto emitido u obra social asociada.",
+                    codigo="DATOS_AUTORIZACION_INVALIDOS",
+                )
+            if estudio.estado != EstadoEstudio.PENDIENTE_AUTORIZACION:
+                raise ErrorConflicto(
+                    "El estudio no se encuentra en estado Pendiente de autorización",
+                    codigo="ESTADO_ESTUDIO_INVALIDO",
+                )
+            logger.info("[economia_service] STEP 1 iniciado estudio_id=%s resultado=%s admin_id=%s",
+                        estudio.id, resultado.value, usuario_actual_id)
+
+            # ---------- STEP 2: importes (solo si fue autorizada) ----------
+            cupon: Cupon | None = None
+            cobertura = descuento = monto = Decimal("0.00")
+            if autorizada:
+                cobertura, descuento, monto, cupon = cls._calcular_importes_obra_social(
+                    estudio, codigo_cupon)
+                logger.info("[economia_service] STEP 2 estudio_id=%s cobertura_usd=%s descuento_cupon_usd=%s",
+                            estudio.id, cobertura, descuento)
+
+            # ---------- STEP 3: autorizacion + estado + auditoria + pago ----------
+            autorizacion = EconomiaRepo.obtener_autorizacion_pendiente(estudio.id)
+            if autorizacion is None:
+                autorizacion = EconomiaRepo.crear_autorizacion(
+                    estudio_id=estudio.id, solicitud_externa_id=None)
+            autorizacion.resultado = resultado
+            autorizacion.registrada_por_id = usuario_actual_id
+            autorizacion.fecha = datetime.now()
+            if solicitud_externa_id:
+                autorizacion.solicitud_externa_id = solicitud_externa_id
+
+            estado_anterior = estudio.estado
+            estudio.estado = EstadoEstudio.AUTORIZADO if autorizada else EstadoEstudio.RECHAZADO
+            auditoria_service.registrar_modificacion(
+                entidad_tipo=EntidadAuditable.ESTUDIO,
+                entidad_id=estudio.id,
+                accion=TipoAccionAuditoria.CAMBIO_ESTADO,
+                usuario_id=usuario_actual_id,
+                motivo=f"Resolucion de la obra social: {resultado.value}",
+                cambios={"estado": {"anterior": estado_anterior.value, "nuevo": estudio.estado.value}},
+            )
+
+            pago: Pago | None = None
+            if autorizada:
+                pago = EconomiaRepo.crear_pago(
+                    presupuesto_id=estudio.presupuesto.id,
+                    tipo=TipoPago.OBRA_SOCIAL,
+                    medio_pago=MedioPago.OBRA_SOCIAL,
+                    estado=EstadoPago.PAGADO,
+                    cantidad_cuotas=1,
+                    monto_usd=monto,
+                    cupon_id=cupon.id if cupon else None,
+                    descuento_cupon_usd=descuento,
+                    cobertura_obra_social_usd=cobertura,
+                    anulado=False,
+                )
+                if cupon is not None:
+                    cls._consumir_cupon_obra_social(cupon, estudio)
+
+            # ---------- STEP 4: avisos (APP + MAIL) ----------
+            plantilla = MENSAJE_OS_AUTORIZADO if autorizada else MENSAJE_OS_RECHAZADO
+            mensaje = plantilla.format(id=estudio.id)
+            usuario_paciente_id = estudio.paciente.usuario_id
+            EconomiaRepo.crear_aviso(usuario_id=usuario_paciente_id, mensaje=mensaje, canal=CanalAviso.APP)
+            enviado = cls._enviar_mail_autorizacion(estudio, autorizada, mensaje)
+            EconomiaRepo.crear_aviso(usuario_id=usuario_paciente_id, mensaje=mensaje,
+                                     canal=CanalAviso.MAIL, enviado=enviado)
+
+            EconomiaRepo.guardar_cambios()
+        except ErrorDominio:
+            EconomiaRepo.deshacer_cambios()
+            raise
+        except SQLAlchemyError as exc:
+            EconomiaRepo.deshacer_cambios()
+            logger.error("[economia_service] ABORT_CLEANUP db_error estudio_id=%s: %s",
+                         estudio_id, type(exc).__name__)
+            raise ErrorBaseDatos() from exc
+
+        logger.info("[economia_repo] STEP 3 estudio_id=%s nuevo_estado=%s pago_id=%s",
+                    estudio.id, estudio.estado.value, pago.id if pago else None)
+        return {
+            "autorizacion_id": autorizacion.id,
+            "estudio_id": estudio.id,
+            "resultado": autorizacion.resultado.value,
+            "estado_estudio": estudio.estado.value,
+            "registrada_por_id": usuario_actual_id,
+            "pago": (
+                {
+                    "pago_id": pago.id,
+                    "presupuesto_id": pago.presupuesto_id,
+                    "tipo": pago.tipo.value,
+                    "monto_usd": _usd(pago.monto_usd),
+                    "cobertura_obra_social_usd": _usd(pago.cobertura_obra_social_usd),
+                    "descuento_cupon_usd": _usd(pago.descuento_cupon_usd),
+                    "anulado": pago.anulado,
+                }
+                if pago else None
+            ),
+        }
+
+    @classmethod
+    def seleccionar_obra_social(
+        cls, *, estudio_id: int, usuario_actual_id: int, obra_social_id: int
+    ) -> dict[str, Any]:
+        """Subflujo A del Esc. 04: el Paciente pasa su estudio de Creado a Pendiente de autorizacion."""
+        try:
+            estudio = EconomiaRepo.obtener_estudio_para_presupuesto(estudio_id)
+            if estudio is None:
+                raise ErrorNoEncontrado(f"El estudio #{estudio_id} no existe.",
+                                        codigo="ESTUDIO_NO_ENCONTRADO")
+            if estudio.paciente.usuario_id != usuario_actual_id:
+                raise ErrorSinPermiso("No es titular de este estudio.", codigo="FORBIDDEN_NOT_OWNER")
+            if estudio.estado != EstadoEstudio.CREADO:
+                raise ErrorConflicto(
+                    "Solo se puede seleccionar obra social para un estudio en estado Creado",
+                    codigo="ESTADO_ESTUDIO_INVALIDO",
+                )
+            if estudio.presupuesto is None:
+                raise ErrorDatosInvalidos("El estudio no tiene presupuesto emitido.",
+                                          codigo="SIN_PRESUPUESTO")
+            obra_social = EconomiaRepo.obtener_obra_social(obra_social_id)
+            if obra_social is None:
+                raise ErrorNoEncontrado(f"La obra social #{obra_social_id} no existe.",
+                                        codigo="OBRA_SOCIAL_NO_ENCONTRADA")
+
+            # Si habia un plan particular sin pagar, se anula; si ya pago algo, 409.
+            cls._liberar_pagos_previos(estudio.presupuesto.id)
+
+            obra_social_anterior = estudio.obra_social_id
+            estudio.obra_social_id = obra_social.id
+            _, solicitud_externa_id = cls._consultar_obra_social(obra_social, estudio)
+
+            estado_anterior = estudio.estado
+            estudio.estado = EstadoEstudio.PENDIENTE_AUTORIZACION
+            auditoria_service.registrar_modificacion(
+                entidad_tipo=EntidadAuditable.ESTUDIO,
+                entidad_id=estudio.id,
+                accion=TipoAccionAuditoria.CAMBIO_ESTADO,
+                usuario_id=usuario_actual_id,
+                motivo="El paciente eligio tramitar el estudio por obra social",
+                cambios={
+                    "obra_social_id": {"anterior": obra_social_anterior, "nuevo": obra_social.id},
+                    "estado": {"anterior": estado_anterior.value, "nuevo": estudio.estado.value},
+                },
+            )
+            autorizacion = EconomiaRepo.crear_autorizacion(
+                estudio_id=estudio.id, solicitud_externa_id=solicitud_externa_id)
+            EconomiaRepo.guardar_cambios()
+        except ErrorDominio:
+            EconomiaRepo.deshacer_cambios()
+            raise
+        except SQLAlchemyError as exc:
+            EconomiaRepo.deshacer_cambios()
+            raise ErrorBaseDatos() from exc
+
+        return {
+            "estudio_id": estudio.id,
+            "obra_social_id": obra_social.id,
+            "estado_estudio": estudio.estado.value,
+            "autorizacion_id": autorizacion.id,
+            "resultado_autorizacion": autorizacion.resultado.value,
+        }
