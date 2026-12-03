@@ -74,7 +74,7 @@ def buscar_genes():
 
 
 @estudios_bp.get("/obras-sociales")
-@requiere_sesion(roles=(Rol.MEDICO, Rol.GERENTE_MEDICO))
+@requiere_sesion(roles=(Rol.MEDICO, Rol.GERENTE_MEDICO, Rol.PACIENTE))
 def listar_obras_sociales():
     resultado = estudio_service.listar_obras_sociales()
     return jsonify({"ok": True, "data": resultado}), 200
