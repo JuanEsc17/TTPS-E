@@ -1,6 +1,6 @@
 # Workflow Specification Registry (SDD Index)
 
-**Actualizado**: 2026-11-30
+**Actualizado**: 2026-12-04
 **Arquitectura de referencia**: [DER.md](../DER.md) (**43 tablas / 10 módulos**) y ADRs [ADR-001](../ADRs/ADR-001-pagos-en-cuotas-mercadopago.md), [ADR-002](../ADRs/ADR-002-multiples-medicos-y-vinculo-estudios-familiares.md), [ADR-003](../ADRs/ADR-003-registro-de-modificaciones-auditoria.md), [ADR-004](../ADRs/ADR-004-remuestreo-calidad-corea-y-seguimiento-vus.md), [ADR-005](../ADRs/ADR-005-frontera-mercadopago-escenarios-06-38.md)
 **Cobertura**: Escenarios **01 al 43** de `.ai/3-Escenarios.md`
 
@@ -14,7 +14,7 @@
 | 02 | Dar de alta un estudio | 1.1 | Approved | [escenario-02-dar-de-alta-un-estudio.md](./escenario-02-dar-de-alta-un-estudio.md) |
 | 03 | Emitir un presupuesto | 1.3 | Approved | [escenario-03-emitir-un-presupuesto.md](./escenario-03-emitir-un-presupuesto.md) |
 | 04 | Autorizar un estudio por obra social | 1.3 | Approved | [escenario-04-autorizar-un-estudio-por-obra-social.md](./escenario-04-autorizar-un-estudio-por-obra-social.md) |
-| 05 | Reautorizar un estudio rechazado | 1.1 | Approved | [escenario-05-reautorizar-un-estudio-rechazado.md](./escenario-05-reautorizar-un-estudio-rechazado.md) |
+| 05 | Reautorizar un estudio rechazado *(demanda presentada en la API de obras sociales)* | 2.0 | Approved | [escenario-05-reautorizar-un-estudio-rechazado.md](./escenario-05-reautorizar-un-estudio-rechazado.md) |
 | 06 | Pagar un estudio particular *(alta del plan de cuotas; MP delegado al 38 — ADR-005)* | 2.1 | Approved | [escenario-06-pagar-un-estudio-particular.md](./escenario-06-pagar-un-estudio-particular.md) |
 | 07 | Solicitar un turno de extracción | 1.1 | Approved | [escenario-07-solicitar-un-turno-de-extraccion.md](./escenario-07-solicitar-un-turno-de-extraccion.md) |
 | 08 | Cancelar un turno de extracción | 1.1 | Approved | [escenario-08-cancelar-un-turno-de-extraccion.md](./escenario-08-cancelar-un-turno-de-extraccion.md) |
@@ -98,7 +98,7 @@
 | 1 | `Creado` (`"Creado"`) | `02`, `06` (pago habilitante desde `Creado`), `33` (5.ª ausencia anula pago y retorna aquí) | `03`/`04` (OS → `Pendiente de autorizacion`), `07` (si pago particular vigente en `PAGADO`/`PARCIAL` → `Turno sacado`) | Particular puede pagar en cuotas MP (`06`, `38`); cuota #1 abonada habilita `Sacar turno` (`07`). Cupones descuentan antes de dividir en cuotas (`30`). |
 | 2 | `Pendiente de autorización` (`"Pendiente de autorizacion"`) | `03`/`04` (con obra social), `05` (demanda/reautorización) | `04`/`05` (`Autorizado` o `Rechazado`) | Emisión de presupuesto valida cobertura y envía orden a obra social (`03`, `04`). |
 | 3 | `Autorizado` (`"Autorizado"`) | `04`, `05` | `07` (→ `Turno sacado`) | Habilita extracción sin pago particular. |
-| 4 | `Rechazado` (`"Rechazado"`) | `04` | `05` (demanda/reautorización → `Autorizado` o pasaje a particular en `Creado` → `06`) | — |
+| 4 | `Rechazado` (`"Rechazado"`) | `04`, `05` (demanda rechazada nuevamente por la obra social) | `05` (demanda/reautorización → `Autorizado` o pasaje a particular en `Creado` → `06`) | — |
 | 5 | `Turno sacado` (`"Turno sacado"`) | `07` | `08` (cancelación → estado habilitado previo), `09` (toma → `Lista para retirar`), `33` (ausencias 1–4 mantienen estado; 5.ª anula `Pago`/`Cuotas` y vuelve a `Creado`) | Todas las transiciones quedan asentadas en `registro_modificaciones` (`42`). |
 | 6 | `Lista para retirar` (`"Lista para retirar"`) | `09` | `11` (retiro transportista → `En camino al laboratorio central`) | Sin rechazo por volumen `< 2 ml`. |
 | 7 | `En camino al laboratorio central` (`"En camino al laboratorio central"`) | `11` | `11` (arribo lab central → `En laboratorio central`) | Trazabilidad GPS en `posiciones_transporte` (`32`). |
