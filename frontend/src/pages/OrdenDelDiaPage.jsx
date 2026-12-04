@@ -3,6 +3,7 @@ import {
     marcarLlegadaLabCentralRequest,
     marcarRecogidaParadaRequest,
     obtenerOrdenDelDiaHoyRequest,
+    registrarPosicionOrdenRequest,
 } from "../api/logistica";
 import MapaRutaLeaflet from "../components/MapaRutaLeaflet";
 
@@ -33,6 +34,7 @@ export default function OrdenDelDiaPage({ sesion }) {
     const [confirmandoLlegada, setConfirmandoLlegada] = useState(false);
     const [ubicacionLocal, setUbicacionLocal] = useState(null);
     const [modoFijarUbicacion, setModoFijarUbicacion] = useState(false);
+    const [reportandoUbicacion, setReportandoUbicacion] = useState(false);
 
     const aplicarOrden = useCallback((data) => {
         setOrden(data);
@@ -111,6 +113,62 @@ export default function OrdenDelDiaPage({ sesion }) {
         };
     }, [token, esTransportista, aplicarOrden]);
 
+    async function aplicarNuevaUbicacion(coords) {
+        const hayParadasRetiradas = Boolean(orden?.paradas?.some((p) => Boolean(p.retirada_en)));
+        const hayParadasEnCamino = Boolean(
+            orden?.paradas?.some((p) => Boolean(p.retirada_en) && !p.llegada_lab_central)
+        );
+
+        setModoFijarUbicacion(false);
+        if (!hayParadasRetiradas) {
+            setUbicacionLocal(coords);
+            await cargarOrdenHoy(coords, { recalcular: true });
+            return;
+        }
+
+        if (!orden?.orden_id || !hayParadasEnCamino) {
+            setError("No hay muestras recogidas en tránsito para actualizar ubicación.");
+            return;
+        }
+
+        setReportandoUbicacion(true);
+        setError("");
+        setAviso(null);
+        try {
+            const res = await registrarPosicionOrdenRequest({
+                token,
+                ordenId: orden.orden_id,
+                latitud: coords.latitud,
+                longitud: coords.longitud,
+            });
+            setUbicacionLocal({
+                latitud: res.latitud,
+                longitud: res.longitud,
+                registrada_en: res.registrada_en,
+            });
+            setOrden((prev) =>
+                prev
+                    ? {
+                          ...prev,
+                          ubicacion_transportista: {
+                              latitud: res.latitud,
+                              longitud: res.longitud,
+                              registrada_en: res.registrada_en,
+                          },
+                      }
+                    : prev
+            );
+            setAviso({
+                tipo: "ok",
+                texto: `Posición en tránsito registrada (${Number(res.latitud).toFixed(4)}, ${Number(res.longitud).toFixed(4)}).`,
+            });
+        } catch (err) {
+            setError(err.message);
+        } finally {
+            setReportandoUbicacion(false);
+        }
+    }
+
     function handleUsarMiGps() {
         if (typeof navigator === "undefined" || !navigator.geolocation) {
             setError("Tu navegador no soporta geolocalización. Usá 'Ubicar en mapa' para fijar tu posición.");
@@ -123,9 +181,7 @@ export default function OrdenDelDiaPage({ sesion }) {
                     latitud: pos.coords.latitude,
                     longitud: pos.coords.longitude,
                 };
-                setUbicacionLocal(coords);
-                setModoFijarUbicacion(false);
-                cargarOrdenHoy(coords, { recalcular: true });
+                aplicarNuevaUbicacion(coords);
             },
             () => {
                 setError("No se pudo obtener el GPS del navegador. Podés fijar tu posición con 'Ubicar en mapa'.");
@@ -135,9 +191,7 @@ export default function OrdenDelDiaPage({ sesion }) {
     }
 
     function handleFijarUbicacionMapa(coords) {
-        setUbicacionLocal(coords);
-        setModoFijarUbicacion(false);
-        cargarOrdenHoy(coords, { recalcular: true });
+        aplicarNuevaUbicacion(coords);
     }
 
     async function handleMarcarRecogida(parada) {
@@ -177,6 +231,7 @@ export default function OrdenDelDiaPage({ sesion }) {
     async function handleConfirmarLlegada() {
         if (!orden?.orden_id) return;
         setConfirmandoLlegada(true);
+        setModoFijarUbicacion(false);
         setError("");
         setAviso(null);
         try {
@@ -228,6 +283,9 @@ export default function OrdenDelDiaPage({ sesion }) {
     const tieneOrden = Boolean(orden?.orden_id && paradas.length > 0);
     const paradasRetiradas = paradas.filter((p) => Boolean(p.retirada_en));
     const paradasPendientesEntrega = paradasRetiradas.filter((p) => !p.llegada_lab_central);
+    const enTransito = paradasPendientesEntrega.length > 0;
+    const puedeActualizarUbicacion =
+        tieneOrden && (paradasRetiradas.length === 0 || enTransito) && !reportandoUbicacion;
     const todasEntregadas =
         tieneOrden && paradas.length > 0 && paradas.every((p) => Boolean(p.llegada_lab_central));
     const paradaSeleccionada =
@@ -341,23 +399,27 @@ export default function OrdenDelDiaPage({ sesion }) {
                                     </h2>
                                     <p className="text-xs text-slate-500">
                                         {modoFijarUbicacion
-                                            ? "Hacé clic en cualquier punto del mapa para fijar tu ubicación actual."
-                                            : "Orden: Transportista → Paradas 1..N → Laboratorio Central."}
+                                            ? enTransito
+                                                ? "Hacé clic en el mapa para reportar tu posición actual en tránsito."
+                                                : "Hacé clic en cualquier punto del mapa para fijar tu ubicación actual."
+                                            : enTransito
+                                                ? "Podés actualizar tu ubicación con 'Mi GPS' o 'Reportar en mapa' mientras trasladás muestras."
+                                                : "Orden: Transportista → Paradas 1..N → Laboratorio Central."}
                                     </p>
                                 </div>
                             </div>
                             <div className="flex flex-wrap items-center gap-2">
                                 <button
                                     type="button"
-                                    disabled={paradasRetiradas.length > 0}
+                                    disabled={!puedeActualizarUbicacion}
                                     onClick={handleUsarMiGps}
                                     className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
                                 >
-                                    Mi GPS
+                                    {reportandoUbicacion ? "Enviando..." : "Mi GPS"}
                                 </button>
                                 <button
                                     type="button"
-                                    disabled={paradasRetiradas.length > 0}
+                                    disabled={!puedeActualizarUbicacion}
                                     onClick={() => setModoFijarUbicacion((prev) => !prev)}
                                     className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-50 ${
                                         modoFijarUbicacion
@@ -365,7 +427,11 @@ export default function OrdenDelDiaPage({ sesion }) {
                                             : "border-[#0B4F8A]/30 bg-white text-[#0B4F8A] hover:bg-[#EAF2FA]"
                                     }`}
                                 >
-                                    {modoFijarUbicacion ? "Cancelar ubicación" : "Ubicar en mapa"}
+                                    {modoFijarUbicacion
+                                        ? "Cancelar ubicación"
+                                        : enTransito
+                                            ? "Reportar en mapa"
+                                            : "Ubicar en mapa"}
                                 </button>
                             </div>
                         </div>
@@ -378,6 +444,7 @@ export default function OrdenDelDiaPage({ sesion }) {
                             onSeleccionarParada={setParadaSeleccionadaId}
                             modoFijarUbicacion={modoFijarUbicacion}
                             onFijarUbicacion={handleFijarUbicacionMapa}
+                            enTransito={enTransito}
                         />
 
                         {paradaSeleccionada && (

@@ -88,7 +88,9 @@ export default function Layout({ sesion, onCerrarSesion }) {
             ? "Cambiar contraseña"
             : pathname.endsWith("/resultado")
                 ? "Resultado del estudio"
-                : pathname.endsWith("/historia-clinica")
+                : pathname.endsWith("/mapa")
+                    ? "Mapa de seguimiento"
+                    : pathname.endsWith("/historia-clinica")
                     ? "Historia clínica"
                     : pathname.endsWith("/turno")
                         ? "Turno de extracción"

@@ -1,5 +1,5 @@
 # WORKFLOW: Escenario 32 – Seguir una muestra en el mapa
-**Versión**: 1.2
+**Versión**: 1.3
 **Fecha**: 2026-12-04
 **Autor**: Workflow Architect
 **Estado**: Approved
@@ -323,23 +323,33 @@ OrdenDelDiaParada (ordenes_del_dia_paradas):
       "latitud": -34.921577136619085,
       "longitud": -57.93843617249286
     },
+    "transportista": {
+      "id": 1,
+      "nombre": "Lucas Vega",
+      "provincia": "Buenos Aires",
+      "telefono": "2215200000"
+    },
+    "tomada_en": "2026-12-04T09:30:00",
     "retirada_en": "2026-12-04T11:15:00",
     "llegada_lab_central": null,
     "posicion_actual": {
       "latitud": -34.9150,
       "longitud": -57.9480,
-      "registrada_en": "2026-12-04T11:25:00"
+      "registrada_en": "2026-12-04T11:25:00",
+      "etiqueta": "Ubicación en tránsito (GPS)"
     },
     "historial_posiciones": [
       {
         "latitud": -34.9214,
         "longitud": -57.9544,
-        "registrada_en": "2026-12-04T11:15:00"
+        "registrada_en": "2026-12-04T11:15:00",
+        "etiqueta": "Retiro en Centro de Extracción Rossi La Plata"
       },
       {
         "latitud": -34.9150,
         "longitud": -57.9480,
-        "registrada_en": "2026-12-04T11:25:00"
+        "registrada_en": "2026-12-04T11:25:00",
+        "etiqueta": "Ubicación en tránsito (GPS)"
       }
     ]
   }
@@ -439,3 +449,4 @@ OrdenDelDiaParada (ordenes_del_dia_paradas):
 | 2026-10-28 | Especificación inicial creada alineada con `OrdenDelDia`, `OrdenDelDiaParada`, `PosicionTransporte`, `Muestra` y `Estudio` en `app/src/core/models/`. | Aprobada. |
 | 2026-12-04 | Alineación v1.1 con el código real: prefijo `/api/logistica`, endpoint `/recoger` y `/llegada-laboratorio-central` en `app/src/web/api/logistica.py`, consulta del mapa en `app/src/web/api/resultados.py` (`url_prefix="/api"`), `SampleSetService.incorporar_muestras_en_tx`, timestamp explícito en `LogisticaRepo.registrar_posicion` y resolución de `laboratorio_central` + `en_transito`. | Spec actualizada a v1.1 previo a implementación de Pasos 2–5. |
 | 2026-12-04 | Refactorización v1.2 (Opción 1): se extrajo la telemetría GPS y consulta del mapa a `app/src/core/services/mapa_seguimiento_service.py` (`MapaSeguimientoService`), dejando `logistica_service.py` acotado a órdenes del día del Escenario 11, y moviendo `LAB_CENTRAL_COORDS` a `app/src/core/models/reglas.py`. | Cohesión y separación de responsabilidades verificadas. |
+| 2026-12-04 | Mejora v1.3: `GET /api/estudios/{estudio_id}/mapa-seguimiento` incorpora `transportista` (`id`, `nombre`, `provincia`, `telefono`) y `etiqueta` descriptiva por punto de recorrido (`Retiro en <centro>`, `Recogida en ruta · <centro>`, `Ubicación en tránsito (GPS)`). | Spec actualizada a v1.3. |

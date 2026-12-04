@@ -200,6 +200,14 @@ class LogisticaRepo:
                 OrdenDelDiaParada.retirada_en.is_not(None),
                 *criterios,
             )
+            .options(
+                selectinload(OrdenDelDiaParada.orden)
+                .selectinload(OrdenDelDia.transportista)
+                .selectinload(Transportista.usuario),
+                selectinload(OrdenDelDiaParada.orden)
+                .selectinload(OrdenDelDia.paradas)
+                .selectinload(OrdenDelDiaParada.centro),
+            )
             .order_by(*criterios_orden)
             .limit(1)
         )

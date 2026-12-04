@@ -200,6 +200,7 @@ class LogisticaService:
                             orden_id=existente.id,
                             latitud=origen["lat"],
                             longitud=origen["lon"],
+                            registrada_en=datetime.now(),
                         )
                         LogisticaRepo.guardar_cambios()
                         orden_actualizada = LogisticaRepo.obtener_orden_por_id(existente.id)
@@ -229,6 +230,7 @@ class LogisticaService:
                     orden_id=orden.id,
                     latitud=origen["lat"],
                     longitud=origen["lon"],
+                    registrada_en=datetime.now(),
                 )
             LogisticaRepo.guardar_cambios()
         except IntegrityError:

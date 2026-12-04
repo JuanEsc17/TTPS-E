@@ -24,6 +24,7 @@ import RemuestreoAdminPage from "./pages/RemuestreoAdminPage";
 import SampleSetsAdminPage from "./pages/SampleSetsAdminPage";
 import PresupuestosAdminPage from "./pages/PresupuestosAdminPage";
 import EstudiosResultadosPage from "./pages/EstudiosResultadosPage";
+import MapaSeguimientoPage from "./pages/MapaSeguimientoPage";
 import ResultadoEstudioPage from "./pages/ResultadoEstudioPage";
 import AltaGerenteMedicoPage from "./pages/AltaGerenteMedicoPage";
 import AltaAdministrativoPage from "./pages/AltaAdministrativoPage";
@@ -85,6 +86,7 @@ export default function App() {
 
         <Route element={<Layout sesion={sesion} onCerrarSesion={manejarCerrarSesion} />}>
           <Route path="/paciente/estudios" element={<EstudiosResultadosPage sesion={sesion} />} />
+          <Route path="/paciente/estudios/:estudioId/mapa" element={<MapaSeguimientoPage sesion={sesion} />} />
           <Route path="/paciente/medicos-autorizados" element={<MedicosAutorizadosPacientePage sesion={sesion} />} />
           <Route path="/medico/estudios" element={<EstudiosMedicoPage sesion={sesion} />} />
           <Route path="/medico/estudios/nuevo" element={<AltaEstudioPage sesion={sesion} />} />

@@ -248,6 +248,25 @@ export async function solicitarReanalisisRequest({
     return data;
 }
 
+export async function obtenerMapaSeguimientoRequest({ token, estudioId, signal }) {
+    const resp = await fetchConTimeout(`/api/estudios/${estudioId}/mapa-seguimiento`, {
+        token,
+        signal,
+    });
+    if (!resp.ok) {
+        throw await parsearError(resp, "No se pudo consultar el mapa de seguimiento.");
+    }
+    const data = await resp.json().catch(() => ({}));
+    if (!data.ok || !data.data) {
+        const err = new Error(data.error || "No se pudo consultar el mapa de seguimiento.");
+        err.code = data.code;
+        err.status = resp.status;
+        err.retryable = Boolean(data.retryable);
+        throw err;
+    }
+    return data.data;
+}
+
 export async function buscarGenesCatalogoRequest({ token, q = "", limite = 20, signal }) {
     const params = new URLSearchParams();
     if (q.trim()) params.set("q", q.trim());

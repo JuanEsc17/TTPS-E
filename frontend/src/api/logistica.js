@@ -33,11 +33,28 @@ export function obtenerOrdenDelDiaHoyRequest(token, { lat, lon, recalcular = fal
     return requestJson(`/api/logistica/ordenes-del-dia/hoy${qs ? `?${qs}` : ""}`, { token });
 }
 
-export function marcarRecogidaParadaRequest({ token, ordenId, paradaId }) {
+export function marcarRecogidaParadaRequest({ token, ordenId, paradaId, latitud, longitud }) {
+    const body =
+        latitud !== undefined &&
+        latitud !== null &&
+        longitud !== undefined &&
+        longitud !== null &&
+        Number.isFinite(Number(latitud)) &&
+        Number.isFinite(Number(longitud))
+            ? { latitud: Number(latitud), longitud: Number(longitud) }
+            : {};
     return requestJson(`/api/logistica/ordenes-del-dia/${ordenId}/paradas/${paradaId}/recoger`, {
         token,
         method: "POST",
-        body: {},
+        body,
+    });
+}
+
+export function registrarPosicionOrdenRequest({ token, ordenId, latitud, longitud }) {
+    return requestJson(`/api/logistica/ordenes-del-dia/${ordenId}/posiciones`, {
+        token,
+        method: "POST",
+        body: { latitud: Number(latitud), longitud: Number(longitud) },
     });
 }
 

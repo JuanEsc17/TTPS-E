@@ -11,6 +11,8 @@ from src.core.models import (
     EstadoEstudio,
     Estudio,
     Muestra,
+    OrdenDelDiaParada,
+    PosicionTransporte,
     Rol,
     Usuario,
 )
@@ -96,11 +98,57 @@ class MapaSeguimientoService:
         latitud: float,
         longitud: float,
         registrada_en: datetime | None,
+        etiqueta: str | None = None,
     ) -> dict[str, Any]:
-        return {
+        punto: dict[str, Any] = {
             "latitud": latitud,
             "longitud": longitud,
             "registrada_en": registrada_en.isoformat() if registrada_en else None,
+        }
+        if etiqueta:
+            punto["etiqueta"] = etiqueta
+        return punto
+
+    @staticmethod
+    def _resolver_etiqueta_punto(
+        pos: PosicionTransporte,
+        parada_origen: OrdenDelDiaParada | None,
+        centro_origen: CentroExtraccion,
+    ) -> str:
+        """Distingue si un punto corresponde al retiro inicial, a otra parada o a GPS en ruta."""
+        paradas_orden = (
+            parada_origen.orden.paradas
+            if parada_origen is not None and parada_origen.orden is not None
+            else []
+        )
+        for p in paradas_orden:
+            if p.retirada_en is None or pos.registrada_en is None:
+                continue
+            mismo_ts = pos.registrada_en == p.retirada_en
+            cercano_en_centro = (
+                p.centro is not None
+                and abs((pos.registrada_en - p.retirada_en).total_seconds()) <= 5
+                and abs(pos.latitud - p.centro.latitud) < 1e-4
+                and abs(pos.longitud - p.centro.longitud) < 1e-4
+            )
+            if mismo_ts or cercano_en_centro:
+                if parada_origen is not None and p.id == parada_origen.id:
+                    return f"Retiro en {centro_origen.nombre}"
+                nombre_parada = p.centro.nombre if p.centro else f"Centro #{p.centro_id}"
+                return f"Recogida en ruta · {nombre_parada}"
+        return "Ubicación en tránsito (GPS)"
+
+    @staticmethod
+    def _serializar_transportista(parada: OrdenDelDiaParada | None) -> dict[str, Any] | None:
+        transportista = parada.orden.transportista if parada and parada.orden else None
+        usuario = transportista.usuario if transportista else None
+        if transportista is None or usuario is None:
+            return None
+        return {
+            "id": transportista.id,
+            "nombre": f"{usuario.nombre} {usuario.apellido}".strip(),
+            "provincia": transportista.provincia,
+            "telefono": usuario.telefono,
         }
 
     @staticmethod
@@ -245,7 +293,12 @@ class MapaSeguimientoService:
         )
 
         historial = [
-            cls._serializar_punto_mapa(pos.latitud, pos.longitud, pos.registrada_en)
+            cls._serializar_punto_mapa(
+                pos.latitud,
+                pos.longitud,
+                pos.registrada_en,
+                etiqueta=cls._resolver_etiqueta_punto(pos, parada, centro),
+            )
             for pos in posiciones
         ]
 
@@ -263,12 +316,14 @@ class MapaSeguimientoService:
                 centro.latitud,
                 centro.longitud,
                 retirada_dt,
+                etiqueta=f"Retiro en {centro.nombre}",
             )
         else:
             posicion_actual = cls._serializar_punto_mapa(
                 LAB_CENTRAL_COORDS["lat"],
                 LAB_CENTRAL_COORDS["lon"],
                 llegada_dt,
+                etiqueta="Entrega en Laboratorio Central",
             )
 
         return {
@@ -289,6 +344,8 @@ class MapaSeguimientoService:
                 "latitud": LAB_CENTRAL_COORDS["lat"],
                 "longitud": LAB_CENTRAL_COORDS["lon"],
             },
+            "transportista": cls._serializar_transportista(parada),
+            "tomada_en": muestra.tomada_en.isoformat() if muestra.tomada_en else None,
             "retirada_en": retirada_dt.isoformat() if retirada_dt else None,
             "llegada_lab_central": llegada_dt.isoformat() if llegada_dt else None,
             "posicion_actual": posicion_actual,
