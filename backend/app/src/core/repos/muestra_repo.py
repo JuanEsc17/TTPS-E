@@ -41,6 +41,8 @@ class MuestraRepo:
         estudio_id: int | None = None,
         centro_id: int | None = None,
         fecha: date | None = None,
+        fecha_desde: date | None = None,
+        fecha_hasta: date | None = None,
     ) -> list[Turno]:
         """Lista turnos activos sin muestra registrada cuyo estudio esta en Turno sacado."""
         muestra_existente = select(Muestra.id).where(Muestra.turno_id == Turno.id).exists()
@@ -71,6 +73,11 @@ class MuestraRepo:
             inicio_dia = datetime.combine(fecha, time.min)
             fin_dia = datetime.combine(fecha, time.max)
             stmt = stmt.where(Turno.inicio >= inicio_dia, Turno.inicio <= fin_dia)
+        else:
+            if fecha_desde is not None:
+                stmt = stmt.where(Turno.inicio >= datetime.combine(fecha_desde, time.min))
+            if fecha_hasta is not None:
+                stmt = stmt.where(Turno.inicio <= datetime.combine(fecha_hasta, time.max))
 
         stmt = stmt.order_by(Turno.inicio.asc(), Turno.id.asc())
         return list(db.session.execute(stmt).unique().scalars().all())

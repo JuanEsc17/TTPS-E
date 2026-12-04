@@ -30,6 +30,8 @@ def listar_pendientes_toma() -> tuple[Any, int]:
         estudio_id=filtros["estudio_id"],
         centro_id=filtros["centro_id"],
         fecha=filtros["fecha"],
+        fecha_desde=filtros["fecha_desde"],
+        fecha_hasta=filtros["fecha_hasta"],
     )
     if error_srv:
         return jsonify({"ok": False, "error": error_srv}), status

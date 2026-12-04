@@ -18,21 +18,38 @@ function formatearFechaHora(iso) {
     });
 }
 
+function aIsoFechaLocal(fecha) {
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${fecha.getFullYear()}-${pad(fecha.getMonth() + 1)}-${pad(fecha.getDate())}`;
+}
+
+function parsearIsoFechaLocal(iso) {
+    if (!iso || typeof iso !== "string") return null;
+    const partes = iso.split("-").map(Number);
+    if (partes.length !== 3 || partes.some(Number.isNaN)) return null;
+    const [anio, mes, dia] = partes;
+    return new Date(anio, mes - 1, dia);
+}
+
+function formatearFechaCorta(iso) {
+    const fecha = parsearIsoFechaLocal(iso);
+    if (!fecha) return iso || "-";
+    return fecha.toLocaleDateString("es-AR", {
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+    });
+}
+
+function extraerFechaIsoTurno(turno) {
+    return turno?.fecha_turno || String(turno?.inicio || "").slice(0, 10);
+}
+
 function obtenerDatetimeLocalActual() {
     const ahora = new Date();
     const pad = (n) => String(n).padStart(2, "0");
-    return (
-        `${ahora.getFullYear()}-${pad(ahora.getMonth() + 1)}-${pad(ahora.getDate())}` +
-        `T${pad(ahora.getHours())}:${pad(ahora.getMinutes())}`
-    );
+    return `${aIsoFechaLocal(ahora)}T${pad(ahora.getHours())}:${pad(ahora.getMinutes())}`;
 }
-
-const FILTROS_INICIALES = {
-    dni: "",
-    estudioId: "",
-    centroId: "",
-    fecha: "",
-};
 
 function soloDigitos(valor) {
     return String(valor || "").replace(/\D/g, "");
@@ -42,11 +59,22 @@ export default function RegistroMuestraAdminPage({ sesion }) {
     const token = sesion?.access_token;
     const esAdmin = sesion?.usuario?.rol === "administrativo";
 
+    const [hoyIso, setHoyIso] = useState(() => aIsoFechaLocal(new Date()));
     const [turnos, setTurnos] = useState([]);
     const [centros, setCentros] = useState([]);
     const [cargando, setCargando] = useState(Boolean(token && esAdmin));
-    const [filtrosForm, setFiltrosForm] = useState(FILTROS_INICIALES);
-    const [filtrosAplicados, setFiltrosAplicados] = useState(FILTROS_INICIALES);
+    const [filtrosForm, setFiltrosForm] = useState(() => ({
+        dni: "",
+        estudioId: "",
+        centroId: "",
+        fecha: aIsoFechaLocal(new Date()),
+    }));
+    const [filtrosAplicados, setFiltrosAplicados] = useState(() => ({
+        dni: "",
+        estudioId: "",
+        centroId: "",
+        fecha: aIsoFechaLocal(new Date()),
+    }));
     const [turnoSeleccionadoId, setTurnoSeleccionadoId] = useState(null);
 
     const [usarHoraActual, setUsarHoraActual] = useState(true);
@@ -153,15 +181,12 @@ export default function RegistroMuestraAdminPage({ sesion }) {
         );
     }, [turnosVisibles, turnoSeleccionadoId]);
 
-    const resumen = useMemo(() => {
-        const urgentes = turnosVisibles.filter((t) => t.es_pompe_urgente).length;
-        const centrosUnicos = new Set(turnosVisibles.map((t) => t.centro_id).filter(Boolean)).size;
-        return {
-            total: turnosVisibles.length,
-            urgentes,
-            centrosUnicos,
-        };
-    }, [turnosVisibles]);
+    const fechaTurnoActivo = turnoActivo ? extraerFechaIsoTurno(turnoActivo) : "";
+    const esDiaDeHoy =
+        Boolean(turnoActivo) &&
+        fechaTurnoActivo === hoyIso &&
+        turnoActivo.puede_confirmar_hoy !== false;
+    const esDiaFuturo = Boolean(turnoActivo) && fechaTurnoActivo > hoyIso;
 
     if (!esAdmin) {
         return (
@@ -171,22 +196,52 @@ export default function RegistroMuestraAdminPage({ sesion }) {
         );
     }
 
+    function cambiarFechaFiltro(nuevaFecha) {
+        const actual = aIsoFechaLocal(new Date());
+        setHoyIso(actual);
+        setError("");
+        setResultadoExito(null);
+        setFiltrosForm((prev) => ({ ...prev, fecha: nuevaFecha }));
+        if (nuevaFecha !== filtrosAplicados.fecha) {
+            setCargando(true);
+        }
+        setFiltrosAplicados((prev) => ({ ...prev, fecha: nuevaFecha }));
+    }
+
+    function handleCentroChange(nuevoCentroId) {
+        setError("");
+        setResultadoExito(null);
+        setFiltrosForm((prev) => ({ ...prev, centroId: nuevoCentroId }));
+        if (nuevoCentroId !== filtrosAplicados.centroId) {
+            setCargando(true);
+        }
+        setFiltrosAplicados((prev) => ({ ...prev, centroId: nuevoCentroId }));
+    }
+
     function handleAplicarFiltros(e) {
         e.preventDefault();
+        const actual = aIsoFechaLocal(new Date());
+        setHoyIso(actual);
         setError("");
         setResultadoExito(null);
         setFiltrosAplicados({ ...filtrosForm });
-        recargarPendientes({ centroId: filtrosForm.centroId, fecha: filtrosForm.fecha });
+        recargarPendientes({
+            centroId: filtrosForm.centroId,
+            fecha: filtrosForm.fecha,
+        });
     }
 
     function handleLimpiarFiltros() {
+        const actual = aIsoFechaLocal(new Date());
+        const iniciales = { dni: "", estudioId: "", centroId: "", fecha: actual };
+        setHoyIso(actual);
         setError("");
         setResultadoExito(null);
-        setFiltrosForm(FILTROS_INICIALES);
-        if (filtrosAplicados.centroId || filtrosAplicados.fecha) {
+        setFiltrosForm(iniciales);
+        if (filtrosAplicados.centroId || filtrosAplicados.fecha !== actual) {
             setCargando(true);
         }
-        setFiltrosAplicados(FILTROS_INICIALES);
+        setFiltrosAplicados(iniciales);
     }
 
     async function handleRegistrarToma(e) {
@@ -196,10 +251,23 @@ export default function RegistroMuestraAdminPage({ sesion }) {
         setError("");
         setResultadoExito(null);
 
+        if (!esDiaDeHoy) {
+            setError(
+                `Solo se puede confirmar la toma el día programado del turno (${formatearFechaCorta(fechaTurnoActivo)}).`
+            );
+            return;
+        }
+
         let tomadaEnIso;
         if (!usarHoraActual) {
             if (!fechaTomaManual) {
                 setError("Indicá la fecha y hora en que se realizó la extracción.");
+                return;
+            }
+            if (fechaTomaManual.slice(0, 10) !== hoyIso) {
+                setError(
+                    `La fecha de extracción debe corresponder al día actual (${formatearFechaCorta(hoyIso)}).`
+                );
                 return;
             }
             tomadaEnIso = fechaTomaManual.length === 16 ? `${fechaTomaManual}:00` : fechaTomaManual;
@@ -217,7 +285,10 @@ export default function RegistroMuestraAdminPage({ sesion }) {
                 paciente_nombre: turnoActivo.paciente_nombre,
                 paciente_dni: turnoActivo.paciente_dni,
             });
-            await recargarPendientes(filtrosAplicados);
+            await recargarPendientes({
+                centroId: filtrosAplicados.centroId,
+                fecha: filtrosAplicados.fecha,
+            });
         } catch (err) {
             setError(err.message);
         } finally {
@@ -254,30 +325,6 @@ export default function RegistroMuestraAdminPage({ sesion }) {
                 </button>
             </div>
 
-            {/* Indicadores operativos */}
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                        Turnos pendientes de toma
-                    </p>
-                    <p className="mt-1 text-2xl font-semibold text-slate-900">{resumen.total}</p>
-                </div>
-                <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                        Prioridad Pompe urgente
-                    </p>
-                    <p className="mt-1 text-2xl font-semibold text-red-700">{resumen.urgentes}</p>
-                </div>
-                <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
-                    <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                        Centros con turnos activos
-                    </p>
-                    <p className="mt-1 text-2xl font-semibold text-[#0B4F8A]">
-                        {resumen.centrosUnicos}
-                    </p>
-                </div>
-            </div>
-
             {/* Filtros de búsqueda */}
             <form
                 onSubmit={handleAplicarFiltros}
@@ -295,6 +342,7 @@ export default function RegistroMuestraAdminPage({ sesion }) {
                         <input
                             id="filtro-dni"
                             type="text"
+                            autoFocus
                             inputMode="numeric"
                             pattern="[0-9]*"
                             maxLength={12}
@@ -341,9 +389,7 @@ export default function RegistroMuestraAdminPage({ sesion }) {
                         <select
                             id="filtro-centro"
                             value={filtrosForm.centroId}
-                            onChange={(e) =>
-                                setFiltrosForm((prev) => ({ ...prev, centroId: e.target.value }))
-                            }
+                            onChange={(e) => handleCentroChange(e.target.value)}
                             className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3 py-2 text-xs text-slate-900 focus:border-[#0B4F8A] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B4F8A]/15"
                         >
                             <option value="">Todos los centros</option>
@@ -356,19 +402,39 @@ export default function RegistroMuestraAdminPage({ sesion }) {
                     </div>
 
                     <div>
-                        <label
-                            htmlFor="filtro-fecha"
-                            className="mb-1 block text-xs font-medium text-slate-700"
-                        >
-                            Fecha del turno
-                        </label>
+                        <div className="mb-1 flex items-center justify-between gap-2">
+                            <label
+                                htmlFor="filtro-fecha"
+                                className="text-xs font-medium text-slate-700"
+                            >
+                                Fecha del turno
+                            </label>
+                            <div className="flex items-center gap-1.5 text-[11px]">
+                                {filtrosForm.fecha !== hoyIso && (
+                                    <button
+                                        type="button"
+                                        onClick={() => cambiarFechaFiltro(hoyIso)}
+                                        className="font-semibold text-[#0B4F8A] hover:underline"
+                                    >
+                                        Hoy
+                                    </button>
+                                )}
+                                {filtrosForm.fecha !== "" && (
+                                    <button
+                                        type="button"
+                                        onClick={() => cambiarFechaFiltro("")}
+                                        className="font-medium text-slate-500 hover:text-slate-800 hover:underline"
+                                    >
+                                        Todas
+                                    </button>
+                                )}
+                            </div>
+                        </div>
                         <input
                             id="filtro-fecha"
                             type="date"
                             value={filtrosForm.fecha}
-                            onChange={(e) =>
-                                setFiltrosForm((prev) => ({ ...prev, fecha: e.target.value }))
-                            }
+                            onChange={(e) => cambiarFechaFiltro(e.target.value)}
                             className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3 py-2 text-xs text-slate-900 focus:border-[#0B4F8A] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B4F8A]/15"
                         />
                     </div>
@@ -429,10 +495,20 @@ export default function RegistroMuestraAdminPage({ sesion }) {
                     aria-label="Turnos con estudio en estado Turno sacado"
                     className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-6"
                 >
-                    <div className="flex items-center justify-between">
-                        <h2 className="text-sm font-semibold text-slate-900">
-                            Turnos en estado &ldquo;Turno sacado&rdquo;
-                        </h2>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                            <h2 className="text-sm font-semibold text-slate-900">
+                                {filtrosAplicados.fecha === hoyIso
+                                    ? `Turnos de hoy · ${formatearFechaCorta(hoyIso)}`
+                                    : filtrosAplicados.fecha
+                                        ? `Turnos del ${formatearFechaCorta(filtrosAplicados.fecha)}`
+                                        : 'Turnos en estado "Turno sacado"'}
+                            </h2>
+                            <p className="text-[11px] text-slate-500">
+                                Solo los turnos de la fecha actual ({formatearFechaCorta(hoyIso)})
+                                permiten confirmar la toma.
+                            </p>
+                        </div>
                         <span className="rounded-full bg-[#EAF2FA] px-2.5 py-0.5 text-[11px] font-semibold text-[#0B4F8A]">
                             {turnosVisibles.length}
                         </span>
@@ -443,13 +519,29 @@ export default function RegistroMuestraAdminPage({ sesion }) {
                             Consultando turnos pendientes de extracción...
                         </p>
                     ) : turnosVisibles.length === 0 ? (
-                        <p className="mt-4 rounded-xl border border-dashed border-slate-200 p-5 text-xs text-slate-500">
-                            No hay turnos activos pendientes de toma de muestra con los filtros seleccionados.
-                        </p>
+                        <div className="mt-4 rounded-xl border border-dashed border-slate-200 p-5 text-xs text-slate-500">
+                            <p>
+                                {filtrosAplicados.fecha
+                                    ? `No hay turnos activos en estado "Turno sacado" para el ${formatearFechaCorta(filtrosAplicados.fecha)} con los filtros aplicados.`
+                                    : 'No hay turnos activos pendientes de toma de muestra con los filtros seleccionados.'}
+                            </p>
+                            {filtrosAplicados.fecha !== "" && (
+                                <button
+                                    type="button"
+                                    onClick={() => cambiarFechaFiltro("")}
+                                    className="mt-2 font-semibold text-[#0B4F8A] hover:underline"
+                                >
+                                    Ver turnos de todas las fechas
+                                </button>
+                            )}
+                        </div>
                     ) : (
                         <ul className="mt-4 space-y-2.5">
                             {turnosVisibles.map((turno) => {
                                 const seleccionado = turnoActivo?.turno_id === turno.turno_id;
+                                const esTurnoHoy =
+                                    extraerFechaIsoTurno(turno) === hoyIso &&
+                                    turno.puede_confirmar_hoy !== false;
                                 return (
                                     <li key={turno.turno_id}>
                                         <button
@@ -480,8 +572,14 @@ export default function RegistroMuestraAdminPage({ sesion }) {
                                                             Pompe urgente
                                                         </span>
                                                     )}
-                                                    <span className="rounded-full border border-cyan-200 bg-cyan-50 px-2 py-0.5 text-[10px] font-semibold text-[#0B4F8A]">
-                                                        {turno.estado_estudio}
+                                                    <span
+                                                        className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                                                            esTurnoHoy
+                                                                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                                                                : "border-slate-200 bg-slate-100 text-slate-600"
+                                                        }`}
+                                                    >
+                                                        {esTurnoHoy ? "Confirmable hoy" : "Solo lectura"}
                                                     </span>
                                                 </div>
                                             </div>
@@ -520,8 +618,8 @@ export default function RegistroMuestraAdminPage({ sesion }) {
 
                     {!turnoActivo ? (
                         <div className="rounded-xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500">
-                            Seleccioná un turno de la lista para registrar que la muestra de sangre fue
-                            extraída en el centro correspondiente.
+                            Seleccioná un turno de la lista para ver su detalle o registrar la extracción
+                            confirmada por el centro en el día correspondiente.
                         </div>
                     ) : (
                         <form onSubmit={handleRegistrarToma} className="space-y-4">
@@ -529,6 +627,24 @@ export default function RegistroMuestraAdminPage({ sesion }) {
                                 <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800">
                                     <strong>Estudio con sospecha de enfermedad de Pompe:</strong> esta
                                     muestra tiene prioridad urgente para despacho directo al laboratorio.
+                                </div>
+                            )}
+
+                            {!esDiaDeHoy && (
+                                <div
+                                    role="alert"
+                                    className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900"
+                                >
+                                    <p className="font-semibold">
+                                        {esDiaFuturo
+                                            ? `Turno programado para una fecha futura (${formatearFechaCorta(fechaTurnoActivo)}).`
+                                            : `Turno correspondiente a una fecha anterior (${formatearFechaCorta(fechaTurnoActivo)}).`}
+                                    </p>
+                                    <p className="mt-1">
+                                        No se puede confirmar la asistencia ni registrar la toma fuera del día
+                                        programado del turno. Solo están habilitados los turnos de hoy (
+                                        {formatearFechaCorta(hoyIso)}).
+                                    </p>
                                 </div>
                             )}
 
@@ -571,11 +687,20 @@ export default function RegistroMuestraAdminPage({ sesion }) {
                                 </div>
                             </dl>
 
-                            <div className="space-y-3 rounded-xl border border-slate-200 p-4">
-                                <label className="flex cursor-pointer items-start gap-2.5 text-xs text-slate-700">
+                            <div
+                                className={`space-y-3 rounded-xl border border-slate-200 p-4 ${
+                                    !esDiaDeHoy ? "bg-slate-50/70 opacity-60" : ""
+                                }`}
+                            >
+                                <label
+                                    className={`flex items-start gap-2.5 text-xs text-slate-700 ${
+                                        esDiaDeHoy ? "cursor-pointer" : "cursor-not-allowed"
+                                    }`}
+                                >
                                     <input
                                         type="checkbox"
                                         checked={usarHoraActual}
+                                        disabled={!esDiaDeHoy}
                                         onChange={(e) => setUsarHoraActual(e.target.checked)}
                                         className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#0B4F8A] focus:ring-[#0B4F8A]"
                                     />
@@ -585,7 +710,7 @@ export default function RegistroMuestraAdminPage({ sesion }) {
                                         </strong>
                                         <span className="text-[11px] text-slate-500">
                                             Destildá esta opción si el centro informó una hora de extracción
-                                            anterior.
+                                            anterior dentro del día de hoy.
                                         </span>
                                     </span>
                                 </label>
@@ -602,6 +727,9 @@ export default function RegistroMuestraAdminPage({ sesion }) {
                                             id="tomada-en-input"
                                             type="datetime-local"
                                             required
+                                            disabled={!esDiaDeHoy}
+                                            min={`${hoyIso}T00:00`}
+                                            max={`${hoyIso}T23:59`}
                                             value={fechaTomaManual}
                                             onChange={(e) => setFechaTomaManual(e.target.value)}
                                             className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2 text-xs text-slate-900 focus:border-[#0B4F8A] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B4F8A]/15"
@@ -620,12 +748,14 @@ export default function RegistroMuestraAdminPage({ sesion }) {
                             <div className="flex justify-end pt-1">
                                 <button
                                     type="submit"
-                                    disabled={registrando}
-                                    className="inline-flex items-center justify-center rounded-xl bg-[#0B4F8A] px-5 py-2.5 text-sm font-medium text-white transition hover:bg-[#093E6D] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B4F8A] focus-visible:ring-offset-2 disabled:opacity-50"
+                                    disabled={registrando || !esDiaDeHoy}
+                                    className="inline-flex items-center justify-center rounded-xl bg-[#0B4F8A] px-5 py-2.5 text-sm font-medium text-white transition hover:bg-[#093E6D] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B4F8A] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600"
                                 >
-                                    {registrando
-                                        ? "Registrando toma..."
-                                        : "Confirmar toma de muestra"}
+                                    {!esDiaDeHoy
+                                        ? "Confirmación solo el día del turno"
+                                        : registrando
+                                            ? "Registrando toma..."
+                                            : "Confirmar toma de muestra"}
                                 </button>
                             </div>
                         </form>

@@ -22,7 +22,7 @@ async function requestMuestras(url, { token, method = "GET", body } = {}) {
 
 export function listarTurnosPendientesMuestraRequest(
     token,
-    { dni, estudioId, centroId, fecha } = {}
+    { dni, estudioId, centroId, fecha, fechaDesde, fechaHasta } = {}
 ) {
     const params = new URLSearchParams();
     if (dni && String(dni).trim()) {
@@ -36,6 +36,12 @@ export function listarTurnosPendientesMuestraRequest(
     }
     if (fecha && String(fecha).trim()) {
         params.set("fecha", String(fecha).trim());
+    }
+    if (fechaDesde && String(fechaDesde).trim()) {
+        params.set("fecha_desde", String(fechaDesde).trim());
+    }
+    if (fechaHasta && String(fechaHasta).trim()) {
+        params.set("fecha_hasta", String(fechaHasta).trim());
     }
     const qs = params.toString();
     return requestMuestras(`/api/v1/muestras/pendientes${qs ? `?${qs}` : ""}`, { token });

@@ -41,8 +41,29 @@ class MuestraService:
     """Coordina la consulta de turnos pendientes y el registro manual de extracciones."""
 
     @staticmethod
-    def _serializar_turno_pendiente(turno: Turno) -> dict[str, Any]:
+    def _obtener_fecha_actual() -> date:
+        """Retorna la fecha local actual para validar turnos del dia."""
+        return date.today()
+
+    @staticmethod
+    def _fecha_de_turno(turno: Turno) -> date:
+        """Extrae la fecha calendario local de inicio de un Turno."""
+        inicio = (
+            turno.inicio.replace(tzinfo=None)
+            if getattr(turno.inicio, "tzinfo", None) is not None
+            else turno.inicio
+        )
+        return inicio.date()
+
+    @classmethod
+    def _serializar_turno_pendiente(
+        cls,
+        turno: Turno,
+        fecha_referencia: date | None = None,
+    ) -> dict[str, Any]:
         """Convierte un Turno pendiente de extraccion en un diccionario listo para la API."""
+        hoy = fecha_referencia or cls._obtener_fecha_actual()
+        fecha_turno = cls._fecha_de_turno(turno)
         usuario = turno.paciente.usuario if turno.paciente else None
         nombre_completo = (
             f"{usuario.nombre} {usuario.apellido}".strip()
@@ -55,6 +76,8 @@ class MuestraService:
             "estado_estudio": turno.estudio.estado.value if turno.estudio else None,
             "es_pompe_urgente": turno.estudio.es_pompe_urgente if turno.estudio else False,
             "inicio": turno.inicio.isoformat(),
+            "fecha_turno": fecha_turno.isoformat(),
+            "puede_confirmar_hoy": fecha_turno == hoy,
             "centro_id": turno.centro_id,
             "centro_nombre": turno.centro.nombre if turno.centro else None,
             "centro_provincia": turno.centro.provincia if turno.centro else None,
@@ -70,6 +93,8 @@ class MuestraService:
         estudio_id: int | None = None,
         centro_id: int | None = None,
         fecha: date | None = None,
+        fecha_desde: date | None = None,
+        fecha_hasta: date | None = None,
     ) -> tuple[list[dict[str, Any]], str | None, int]:
         """Retorna los turnos activos en estado Turno sacado sin muestra registrada."""
         turnos = MuestraRepo.listar_turnos_pendientes_toma(
@@ -77,8 +102,11 @@ class MuestraService:
             estudio_id=estudio_id,
             centro_id=centro_id,
             fecha=fecha,
+            fecha_desde=fecha_desde,
+            fecha_hasta=fecha_hasta,
         )
-        return [cls._serializar_turno_pendiente(t) for t in turnos], None, 200
+        hoy = cls._obtener_fecha_actual()
+        return [cls._serializar_turno_pendiente(t, hoy) for t in turnos], None, 200
 
     @classmethod
     def registrar_toma_muestra(
@@ -87,7 +115,8 @@ class MuestraService:
         usuario_actual_id: int | None = None,
         tomada_en: datetime | None = None,
     ) -> tuple[dict[str, Any] | None, str | None, int]:
-        """Registra que la muestra fue tomada tras el aviso telefonico del centro."""
+        """Registra que la muestra fue tomada en el dia programado del turno."""
+        hoy = cls._obtener_fecha_actual()
         fecha_toma = tomada_en or datetime.now()
         if fecha_toma.tzinfo is not None:
             fecha_toma = fecha_toma.replace(tzinfo=None)
@@ -119,6 +148,38 @@ class MuestraService:
                     f"(estado actual: {estudio.estado.value})."
                 ),
                 409,
+            )
+
+        fecha_turno = cls._fecha_de_turno(turno)
+        if fecha_turno > hoy:
+            return (
+                None,
+                (
+                    f"No se puede confirmar la toma del turno #{turno.id} porque está programado "
+                    f"para una fecha futura ({fecha_turno.strftime('%d/%m/%Y')}). "
+                    "Solo se puede confirmar asistencia el día del turno."
+                ),
+                409,
+            )
+        if fecha_turno < hoy:
+            return (
+                None,
+                (
+                    f"No se puede confirmar la toma del turno #{turno.id} porque corresponde a una "
+                    f"fecha anterior ({fecha_turno.strftime('%d/%m/%Y')}). "
+                    "Solo se puede confirmar asistencia el mismo día del turno."
+                ),
+                409,
+            )
+
+        if tomada_en is not None and fecha_toma.date() != hoy:
+            return (
+                None,
+                (
+                    f"La fecha de extracción informada ({fecha_toma.strftime('%d/%m/%Y')}) "
+                    "debe corresponder al día actual del turno."
+                ),
+                422,
             )
 
         # 3. Persistencia atomica: asistencia + muestra + transicion de estado + aviso

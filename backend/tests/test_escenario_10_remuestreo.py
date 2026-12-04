@@ -390,7 +390,12 @@ def test_tc03_ciclo_completo_segunda_extraccion_sin_costo(app, client, session, 
     assert r_turno.status_code == 201
     turno_2_id = r_turno.get_json()["data"]["turno_id"]
 
-    # 3. Administrativo registra la toma de la 2da muestra (Escenario 9)
+    # 3. Llega el dia del turno: Administrativo registra la toma de la 2da muestra (Escenario 9)
+    turno_2 = session.get(Turno, turno_2_id)
+    assert turno_2 is not None
+    turno_2.inicio = datetime.combine(date.today(), time(10, 15))
+    session.commit()
+
     r_toma = client.post(
         f"/api/v1/muestras/turnos/{turno_2_id}/toma",
         headers=headers_admin,

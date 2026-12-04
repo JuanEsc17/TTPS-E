@@ -21,6 +21,16 @@ def _parsear_entero_positivo(valor_raw: Any, nombre_campo: str) -> tuple[int | N
     return numero, None
 
 
+def _parsear_fecha_iso(valor_raw: Any, nombre_campo: str) -> tuple[date | None, str | None]:
+    """Convierte un parametro opcional YYYY-MM-DD a date validando formato."""
+    if valor_raw is None or not str(valor_raw).strip():
+        return None, None
+    try:
+        return date.fromisoformat(str(valor_raw).strip()), None
+    except (ValueError, TypeError):
+        return None, f"El formato de '{nombre_campo}' debe ser YYYY-MM-DD."
+
+
 def validar_filtros_pendientes_toma(
     args: Any,
 ) -> tuple[dict[str, Any] | None, str | None]:
@@ -42,19 +52,37 @@ def validar_filtros_pendientes_toma(
     if error:
         return None, error
 
-    fecha: date | None = None
-    fecha_raw = args.get("fecha") if hasattr(args, "get") else None
-    if fecha_raw is not None and str(fecha_raw).strip():
-        try:
-            fecha = date.fromisoformat(str(fecha_raw).strip())
-        except (ValueError, TypeError):
-            return None, "El formato de 'fecha' debe ser YYYY-MM-DD."
+    fecha, error = _parsear_fecha_iso(
+        args.get("fecha") if hasattr(args, "get") else None,
+        "fecha",
+    )
+    if error:
+        return None, error
+
+    fecha_desde, error = _parsear_fecha_iso(
+        args.get("fecha_desde") if hasattr(args, "get") else None,
+        "fecha_desde",
+    )
+    if error:
+        return None, error
+
+    fecha_hasta, error = _parsear_fecha_iso(
+        args.get("fecha_hasta") if hasattr(args, "get") else None,
+        "fecha_hasta",
+    )
+    if error:
+        return None, error
+
+    if fecha_desde is not None and fecha_hasta is not None and fecha_desde > fecha_hasta:
+        return None, "El parametro 'fecha_desde' no puede ser posterior a 'fecha_hasta'."
 
     return {
         "dni": dni,
         "estudio_id": estudio_id,
         "centro_id": centro_id,
         "fecha": fecha,
+        "fecha_desde": fecha_desde,
+        "fecha_hasta": fecha_hasta,
     }, None
 
 
