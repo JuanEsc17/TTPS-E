@@ -1,5 +1,5 @@
 # WORKFLOW: Escenario 32 – Seguir una muestra en el mapa
-**Versión**: 1.1
+**Versión**: 1.2
 **Fecha**: 2026-12-04
 **Autor**: Workflow Architect
 **Estado**: Approved
@@ -49,7 +49,8 @@
 | **Transportista** (Sujeto LEL) | Marca la recogida en cada **centro de extracción** de su **orden del día**, reporta su posición durante el traslado y marca la llegada al **laboratorio central**. |
 | **Paciente** (Sujeto LEL) | Consulta el **mapa de seguimiento** de su **estudio** para ver por dónde viaja su **muestra**. |
 | **Router HTTP** (`app/src/web/api/logistica.py`, `app/src/web/api/resultados.py`) | Expone los endpoints `/api/logistica/ordenes-del-dia/...` para el **transportista** (`Rol.TRANSPORTISTA`) y `GET /api/estudios/{estudio_id}/mapa-seguimiento` para el **paciente** (`Rol.PACIENTE`). |
-| **Servicio de Logística** (`app/src/core/services/logistica_service.py`) | Gestiona las transiciones `LISTA_PARA_RETIRAR -> EN_CAMINO_LAB_CENTRAL -> EN_LAB_CENTRAL`, registra coordenadas en `posiciones_transporte`, resuelve la trazabilidad `Estudio -> Muestra -> Turno -> CentroExtraccion -> OrdenDelDiaParada` e invoca a `SampleSetService.incorporar_muestras_en_tx()`. |
+| **Servicio de Logística** (`app/src/core/services/logistica_service.py`) | Gestiona la orden del día y las transiciones `LISTA_PARA_RETIRAR -> EN_CAMINO_LAB_CENTRAL -> EN_LAB_CENTRAL` invocando a `SampleSetService.incorporar_muestras_en_tx()`. |
+| **Servicio de Mapa de Seguimiento** (`app/src/core/services/mapa_seguimiento_service.py`) | Valida coordenadas GPS (`parsear_coordenadas`), registra posiciones en tránsito en `posiciones_transporte` y arma la vista del **mapa de seguimiento** usando `LAB_CENTRAL_COORDS` (`app/src/core/models/reglas.py`). |
 | **Repositorio de Logística** (`app/src/core/repos/logistica_repo.py`) | Ejecuta lecturas y escrituras sobre `ordenes_del_dia`, `ordenes_del_dia_paradas`, `posiciones_transporte`, `muestras`, `turnos`, `centros_extraccion` y `estudios`. |
 | **PostgreSQL** (`db`) | Persiste de forma transaccional los cambios de estado de **estudios**, marcas temporales de paradas/muestras y puntos de geolocalización. |
 
@@ -120,7 +121,7 @@
 ---
 
 ### STEP 2: Registro de posiciones del transportista durante el recorrido
-**Actor**: **Transportista** -> Router (`logistica.py`) -> Servicio (`logistica_service.py`) -> Repositorio (`logistica_repo.py`)
+**Actor**: **Transportista** -> Router (`logistica.py`) -> Servicio (`mapa_seguimiento_service.py`) -> Repositorio (`logistica_repo.py`)
 **Action**: El dispositivo del **transportista** (o su acción manual en mapa) envía su ubicación actual (`latitud`, `longitud`). El servicio valida que la `OrdenDelDia` pertenezca al **transportista**, tenga al menos una parada retirada aún no entregada en el **laboratorio central** (`retirada_en is not None` y `llegada_lab_central is None`) y que las coordenadas sean numéricas reales dentro de `[-90, 90]` y `[-180, 180]`, e inserta un nuevo registro en `posiciones_transporte` con `registrada_en = ahora or datetime.now()`.
 **Timeout**: `2s`
 **Input**: `{ orden_id: 14, latitud: -34.9150, longitud: -57.9480 }`
@@ -141,7 +142,7 @@
 ---
 
 ### STEP 3: El paciente consulta el mapa de seguimiento de su muestra
-**Actor**: **Paciente** -> Router (`resultados.py`) -> Servicio (`logistica_service.py`) -> Repositorio (`logistica_repo.py`)
+**Actor**: **Paciente** -> Router (`resultados.py`) -> Servicio (`mapa_seguimiento_service.py`) -> Repositorio (`logistica_repo.py`)
 **Action**:
   1. Verifica que el `Estudio` (`estudio_id`) exista (`404`) y pertenezca al **paciente** autenticado (`estudio.paciente.usuario_id == usuario.id`, sino `403 ESTUDIO_AJENO`).
   2. Obtiene la `muestra_vigente` del `Estudio` (`Muestra.motivo_descarte is None`), su `Turno` asociado y el `CentroExtraccion` de origen. Si no tiene muestra vigente retirada aún (o el estudio está en `CREADO`, `PENDIENTE_AUTORIZACION`, `AUTORIZADO`, `RECHAZADO`, `TURNO_SACADO`, `LISTA_PARA_RETIRAR` o `REMUESTREO_REQUERIDO`), retorna `409 MUESTRA_AUN_NO_EN_CAMINO`.
@@ -437,3 +438,4 @@ OrdenDelDiaParada (ordenes_del_dia_paradas):
 |---|---|---|
 | 2026-10-28 | Especificación inicial creada alineada con `OrdenDelDia`, `OrdenDelDiaParada`, `PosicionTransporte`, `Muestra` y `Estudio` en `app/src/core/models/`. | Aprobada. |
 | 2026-12-04 | Alineación v1.1 con el código real: prefijo `/api/logistica`, endpoint `/recoger` y `/llegada-laboratorio-central` en `app/src/web/api/logistica.py`, consulta del mapa en `app/src/web/api/resultados.py` (`url_prefix="/api"`), `SampleSetService.incorporar_muestras_en_tx`, timestamp explícito en `LogisticaRepo.registrar_posicion` y resolución de `laboratorio_central` + `en_transito`. | Spec actualizada a v1.1 previo a implementación de Pasos 2–5. |
+| 2026-12-04 | Refactorización v1.2 (Opción 1): se extrajo la telemetría GPS y consulta del mapa a `app/src/core/services/mapa_seguimiento_service.py` (`MapaSeguimientoService`), dejando `logistica_service.py` acotado a órdenes del día del Escenario 11, y moviendo `LAB_CENTRAL_COORDS` a `app/src/core/models/reglas.py`. | Cohesión y separación de responsabilidades verificadas. |

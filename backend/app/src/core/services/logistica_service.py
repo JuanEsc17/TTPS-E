@@ -10,12 +10,21 @@ from flask import current_app
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from src.clients import OptimizacionClient
 from src.clients.exceptions import ClienteError
-from src.core.models import CentroExtraccion, EstadoEstudio, Muestra, OrdenDelDia
+from src.core.models import (
+    CentroExtraccion,
+    EstadoEstudio,
+    Muestra,
+    OrdenDelDia,
+)
+from src.core.models.reglas import LAB_CENTRAL_COORDS
 from src.core.repos.logistica_repo import LogisticaRepo
-from src.core.services.excepciones import ErrorConflicto, ErrorDominio
+from src.core.services.excepciones import (
+    ErrorConflicto,
+    ErrorDatosInvalidos,
+    ErrorDominio,
+)
+from src.core.services.mapa_seguimiento_service import parsear_coordenadas
 from src.core.services.sample_set_service import SampleSetService
-
-LAB_CENTRAL_COORDS = {"lat": -34.921577136619085, "lon": -57.93843617249286}
 
 
 class LogisticaService:
@@ -235,23 +244,39 @@ class LogisticaService:
         orden_completa = LogisticaRepo.obtener_orden_por_id(orden.id)
         return cls._serializar_orden(orden_completa or orden), None, 200
 
+    @staticmethod
+    def _resolver_orden_para_transportista(
+        orden_id: int,
+        usuario_actual_id: int,
+    ) -> tuple[OrdenDelDia | None, str | None, int]:
+        transportista, orden = LogisticaRepo.obtener_transportista_y_orden(
+            usuario_actual_id,
+            orden_id,
+        )
+        if not transportista:
+            return None, "El usuario no posee un perfil de transportista.", 403
+        if not orden:
+            return None, f"La orden del dia {orden_id} no existe.", 404
+        if orden.transportista_id != transportista.id:
+            return None, "No tiene permisos para operar sobre esta orden del dia.", 403
+        return orden, None, 200
+
     @classmethod
     def marcar_recogida_centro(
         cls,
         orden_id: int,
         parada_id: int,
         usuario_actual_id: int,
+        latitud: Any = None,
+        longitud: Any = None,
         ahora: datetime | None = None,
     ) -> tuple[dict[str, Any] | None, str | None, int]:
-        transportista = LogisticaRepo.obtener_transportista_por_usuario(usuario_actual_id)
-        if not transportista:
-            return None, "El usuario no posee un perfil de transportista.", 403
-
-        orden = LogisticaRepo.obtener_orden_por_id(orden_id)
-        if not orden:
-            return None, f"La orden del dia {orden_id} no existe.", 404
-        if orden.transportista_id != transportista.id:
-            return None, "No tiene permisos para operar sobre esta orden del dia.", 403
+        orden, error, status = cls._resolver_orden_para_transportista(
+            orden_id,
+            usuario_actual_id,
+        )
+        if error or orden is None:
+            return None, error, status
 
         parada = LogisticaRepo.obtener_parada_por_id(orden_id, parada_id)
         if not parada:
@@ -259,14 +284,28 @@ class LogisticaService:
         if parada.retirada_en is not None:
             return None, "La recogida en este centro ya fue registrada (PARADA_YA_RETIRADA).", 409
 
+        try:
+            coords_gps = parsear_coordenadas(latitud, longitud, obligatorias=False)
+        except ErrorDatosInvalidos as exc:
+            return None, f"{exc.mensaje} ({exc.codigo})", exc.http_status
+
         marca_tiempo = ahora or datetime.now()
         try:
             parada.retirada_en = marca_tiempo
-            if parada.centro is not None:
+            if coords_gps is not None:
+                pos_lat, pos_lon = coords_gps
+                LogisticaRepo.registrar_posicion(
+                    orden_id=orden.id,
+                    latitud=pos_lat,
+                    longitud=pos_lon,
+                    registrada_en=marca_tiempo,
+                )
+            elif parada.centro is not None:
                 LogisticaRepo.registrar_posicion(
                     orden_id=orden.id,
                     latitud=parada.centro.latitud,
                     longitud=parada.centro.longitud,
+                    registrada_en=marca_tiempo,
                 )
 
             muestras = LogisticaRepo.listar_muestras_por_centro_y_estado(
@@ -316,15 +355,12 @@ class LogisticaService:
         mililitros_por_muestra: list[dict[str, Any]] | None = None,
         ahora: datetime | None = None,
     ) -> tuple[dict[str, Any] | None, str | None, int]:
-        transportista = LogisticaRepo.obtener_transportista_por_usuario(usuario_actual_id)
-        if not transportista:
-            return None, "El usuario no posee un perfil de transportista.", 403
-
-        orden = LogisticaRepo.obtener_orden_por_id(orden_id)
-        if not orden:
-            return None, f"La orden del dia {orden_id} no existe.", 404
-        if orden.transportista_id != transportista.id:
-            return None, "No tiene permisos para operar sobre esta orden del dia.", 403
+        orden, error, status = cls._resolver_orden_para_transportista(
+            orden_id,
+            usuario_actual_id,
+        )
+        if error or orden is None:
+            return None, error, status
 
         retiradas = [p for p in orden.paradas if p.retirada_en is not None]
         if not retiradas:
