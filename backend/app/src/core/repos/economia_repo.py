@@ -77,6 +77,22 @@ class EconomiaRepo:
         return db.session.get(ObraSocial, obra_social_id)
 
     @staticmethod
+    def upsert_obra_social(*, rnos: str, nombre: str, porcentaje_cobertura: Decimal) -> ObraSocial:
+        """Copia local de una obra social de la API: busca por RNOS, si no por nombre; crea o actualiza."""
+        obra_social = db.session.scalar(select(ObraSocial).where(ObraSocial.rnos == rnos))
+        if obra_social is None:
+            obra_social = db.session.scalar(
+                select(ObraSocial).where(func.lower(ObraSocial.nombre) == nombre.lower()))
+        if obra_social is None:
+            obra_social = ObraSocial(nombre=nombre, rnos=rnos, porcentaje_cobertura=porcentaje_cobertura)
+            db.session.add(obra_social)
+        else:
+            obra_social.rnos = rnos
+            obra_social.porcentaje_cobertura = porcentaje_cobertura
+        db.session.flush()
+        return obra_social
+
+    @staticmethod
     def crear_presupuesto(
         *, estudio_id: int, emitido_por_id: int, cantidad_genes: int, monto_total_usd: Decimal
     ) -> Presupuesto:

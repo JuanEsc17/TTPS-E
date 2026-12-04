@@ -31,9 +31,14 @@ def validar_registrar_autorizacion(payload: Any) -> dict[str, Any]:
     if resultado is None:
         raise ErrorDatosInvalidos("El campo 'resultado' debe ser 'autorizada' o 'rechazada'.",
                                   codigo=CODIGO_INVALIDO)
+    motivo = _texto_opcional(payload, "motivo_rechazo", 500)
+    rechazada = resultado == ResultadoAutorizacion.RECHAZADA
+    if rechazada and (motivo is None or len(motivo) < 3):
+        raise ErrorDatosInvalidos("Indicá el motivo del rechazo (3 a 500 caracteres).",
+                                  codigo=CODIGO_INVALIDO)
     return {
         "resultado": resultado,
-        "solicitud_externa_id": _texto_opcional(payload, "solicitud_externa_id", 100),
+        "motivo_rechazo": motivo if rechazada else None,
         "codigo_cupon": _texto_opcional(payload, "codigo_cupon", 80),
     }
 
@@ -41,8 +46,16 @@ def validar_registrar_autorizacion(payload: Any) -> dict[str, Any]:
 def validar_seleccionar_obra_social(payload: Any) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ErrorDatosInvalidos("El cuerpo de la solicitud debe ser un objeto JSON valido.")
-    valor = payload.get("obra_social_id")
-    if isinstance(valor, bool) or not isinstance(valor, int) or valor <= 0:
-        raise ErrorDatosInvalidos("El campo 'obra_social_id' debe ser un entero positivo.",
-                                  codigo="OBRA_SOCIAL_ID_INVALIDO")
-    return {"obra_social_id": valor}
+    rnos = payload.get("obra_social_rnos")
+    if not isinstance(rnos, str) or not rnos.strip() or len(rnos.strip()) > 20:
+        raise ErrorDatosInvalidos("El campo 'obra_social_rnos' debe ser un texto de 1 a 20 caracteres.",
+                                  codigo="OBRA_SOCIAL_RNOS_INVALIDO")
+    return {"obra_social_rnos": rnos.strip()}
+
+
+def validar_buscar_obras_sociales(args: Any) -> dict[str, Any]:
+    texto = str(args.get("texto") or "").strip()
+    if not 2 <= len(texto) <= 100:
+        raise ErrorDatosInvalidos("Escribí entre 2 y 100 caracteres para buscar.",
+                                  codigo="TEXTO_BUSQUEDA_INVALIDO")
+    return {"texto": texto}
