@@ -29,7 +29,15 @@ class SampleSetRepo:
         stmt = (
             select(SampleSet)
             .where(SampleSet.estado == EstadoSampleSet.ABIERTO)
-            .options(selectinload(SampleSet.muestras).selectinload(Muestra.estudio))
+            .options(
+                selectinload(SampleSet.muestras)
+                .selectinload(Muestra.estudio)
+                .selectinload(Estudio.paciente)
+                .selectinload(Paciente.usuario),
+                selectinload(SampleSet.muestras)
+                .selectinload(Muestra.estudio)
+                .selectinload(Estudio.patologia_sospechada),
+            )
             .order_by(SampleSet.id.asc())
         )
         if bloquear:
@@ -92,7 +100,12 @@ class SampleSetRepo:
         stmt = (
             select(Muestra)
             .where(Muestra.id.in_(muestras_ids))
-            .options(selectinload(Muestra.estudio))
+            .options(
+                selectinload(Muestra.estudio)
+                .selectinload(Estudio.paciente)
+                .selectinload(Paciente.usuario),
+                selectinload(Muestra.estudio).selectinload(Estudio.patologia_sospechada),
+            )
             .order_by(Muestra.id.asc())
         )
         if bloquear:

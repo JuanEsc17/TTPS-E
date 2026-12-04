@@ -26,6 +26,17 @@ const FILTROS = [
     { id: "en_curso", label: "En curso" },
 ];
 
+const ESTADO_EN_CAMINO = "En camino al laboratorio central";
+const ESTADOS_CON_SEGUIMIENTO = new Set([
+    "En camino al laboratorio central",
+    "En laboratorio central",
+    "En espera de retiro",
+    "En viaje a Corea",
+    "En analisis por bioinformatica",
+    "En analisis de un bioinformatico",
+    "Resultado cargado",
+]);
+
 function formatearSoloFecha(isoDate) {
     if (!isoDate) return "";
     const partes = String(isoDate).split("-");
@@ -270,13 +281,18 @@ export default function EstudiosResultadosPage({ sesion }) {
                                     ? BADGE_DIAGNOSTICO[est.resultado.diagnostico]
                                     : null;
                                 const requiereRemuestreo = est.estado === "Remuestreo requerido";
+                                const enCaminoLab = est.estado === ESTADO_EN_CAMINO;
+                                const tieneMapaSeguimiento =
+                                    esPaciente && ESTADOS_CON_SEGUIMIENTO.has(est.estado);
                                 return (
                                     <li
                                         key={est.estudio_id}
                                         className={`flex flex-wrap items-center justify-between gap-4 rounded-xl border p-4 shadow-2xs transition ${
                                             requiereRemuestreo
                                                 ? "border-amber-300/90 bg-amber-50/40 hover:border-amber-400"
-                                                : "border-slate-200/90 bg-white/95 hover:border-[#0B4F8A]/40"
+                                                : enCaminoLab
+                                                    ? "border-cyan-300/80 bg-cyan-50/25 hover:border-[#0891B2]"
+                                                    : "border-slate-200/90 bg-white/95 hover:border-[#0B4F8A]/40"
                                         }`}
                                     >
                                         <div className="min-w-0 space-y-1">
@@ -286,7 +302,7 @@ export default function EstudiosResultadosPage({ sesion }) {
                                                 </span>
                                                 <span
                                                     className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
-                                                        est.tiene_resultado
+                                                        est.tiene_resultado || enCaminoLab
                                                             ? "border-cyan-200 bg-cyan-50 text-[#0B4F8A]"
                                                             : requiereRemuestreo
                                                                 ? "border-amber-200 bg-amber-50 text-amber-800"
@@ -376,6 +392,21 @@ export default function EstudiosResultadosPage({ sesion }) {
                                         </div>
 
                                         <div className="flex flex-wrap items-center gap-2">
+                                            {tieneMapaSeguimiento && (
+                                                <Link
+                                                    to={`/paciente/estudios/${est.estudio_id}/mapa`}
+                                                    className={
+                                                        enCaminoLab
+                                                            ? "inline-flex items-center gap-1.5 rounded-xl bg-[#0891B2] px-3.5 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#0E7490] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0891B2] focus-visible:ring-offset-1"
+                                                            : "inline-flex items-center gap-1.5 rounded-xl border border-[#0B4F8A]/40 bg-white px-3.5 py-2 text-xs font-semibold text-[#0B4F8A] transition hover:bg-[#EAF2FA] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B4F8A] focus-visible:ring-offset-1"
+                                                    }
+                                                >
+                                                    {enCaminoLab
+                                                        ? "Seguir muestra en el mapa"
+                                                        : "Ver mapa del traslado"}
+                                                </Link>
+                                            )}
+
                                             {est.tiene_resultado ? (
                                                 <>
                                                     <Link
@@ -439,7 +470,6 @@ export default function EstudiosResultadosPage({ sesion }) {
                                                 >
                                                     Pagar estudio
                                                 </Link>
-
                                             ) : est.cantidad_analisis > 1 ? (
                                                 <Link
                                                     to={`/estudios/${est.estudio_id}/resultado`}
@@ -447,11 +477,11 @@ export default function EstudiosResultadosPage({ sesion }) {
                                                 >
                                                     Ver historial
                                                 </Link>
-                                            ) : (
+                                            ) : !tieneMapaSeguimiento ? (
                                                 <span className="text-xs font-medium text-slate-400">
                                                     Resultado aún no disponible
                                                 </span>
-                                            )}
+                                            ) : null}
                                         </div>
                                     </li>
                                 );

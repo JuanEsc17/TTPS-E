@@ -1,17 +1,23 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { listarSampleSetsRequest, obtenerSampleSetRequest } from "../api/sampleSets";
+import {
+    descargarCsvSampleSetRequest,
+    listarSampleSetsRequest,
+    obtenerSampleSetRequest,
+    programarRetiroFedexRequest,
+    sincronizarFedexRequest,
+} from "../api/sampleSets";
 
 const FILTROS_ESTADO = [
     { value: "", label: "Todos" },
     { value: "abierto", label: "Abiertos" },
-    { value: "cerrado", label: "Cerrados (En espera)" },
+    { value: "cerrado", label: "Cerrados · Autorizados" },
     { value: "en_viaje_a_corea", label: "En viaje a Corea" },
 ];
 
 const ETIQUETA_ESTADO = {
     abierto: "Abierto (en armado)",
-    cerrado: "Cerrado · En espera de retiro",
+    cerrado: "Cerrado · Autorizado para FedEx",
     en_viaje_a_corea: "En viaje a Corea",
 };
 
@@ -32,6 +38,18 @@ function formatearFechaHora(iso) {
         hour: "2-digit",
         minute: "2-digit",
     });
+}
+
+const LUGAR_RETIRO_DEFAULT = "Laboratorio Central - Calle 50 Nro 1200, La Plata";
+
+function siguienteDiaHabilInput() {
+    const fecha = new Date();
+    fecha.setDate(fecha.getDate() + 1);
+    while (fecha.getDay() === 0 || fecha.getDay() === 6) {
+        fecha.setDate(fecha.getDate() + 1);
+    }
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${fecha.getFullYear()}-${pad(fecha.getMonth() + 1)}-${pad(fecha.getDate())}T14:00`;
 }
 
 function seleccionarIdInicial(lista, buscado) {
@@ -64,6 +82,13 @@ export default function SampleSetsAdminPage({ sesion }) {
     const [seleccionadoId, setSeleccionadoId] = useState(sampleSetSolicitadoId);
     const [detalleRemoto, setDetalleRemoto] = useState(null);
     const [errorDetalle, setErrorDetalle] = useState("");
+    const [descargandoCsvId, setDescargandoCsvId] = useState(null);
+    const [fechaRetiroFedex, setFechaRetiroFedex] = useState(siguienteDiaHabilInput);
+    const [lugarRetiroFedex, setLugarRetiroFedex] = useState(LUGAR_RETIRO_DEFAULT);
+    const [programandoFedexId, setProgramandoFedexId] = useState(null);
+    const [sincronizandoFedexId, setSincronizandoFedexId] = useState(null);
+    const [mensajeFedex, setMensajeFedex] = useState("");
+    const autoSyncFedexRef = useRef(new Set());
 
     useEffect(() => {
         if (!token || !esAdmin) return;
@@ -154,12 +179,124 @@ export default function SampleSetsAdminPage({ sesion }) {
     function handleElegirSampleSet(id) {
         setSeleccionadoId(id);
         setErrorDetalle("");
+        setMensajeFedex("");
         if (searchParams.has("sampleSetId")) {
             const next = new URLSearchParams(searchParams);
             next.delete("sampleSetId");
             setSearchParams(next, { replace: true });
         }
     }
+
+    async function handleDescargarCsv(sampleSetId) {
+        if (!token || !sampleSetId || descargandoCsvId) return;
+        setDescargandoCsvId(sampleSetId);
+        setErrorDetalle("");
+        try {
+            await descargarCsvSampleSetRequest({ token, sampleSetId });
+        } catch (err) {
+            setErrorDetalle(err?.message || "No se pudo descargar el CSV del sample-set.");
+        } finally {
+            setDescargandoCsvId(null);
+        }
+    }
+
+    async function handleProgramarFedex(e) {
+        e.preventDefault();
+        if (!token || !sampleSetDetalle?.id || programandoFedexId) return;
+        const ssId = sampleSetDetalle.id;
+        setProgramandoFedexId(ssId);
+        setErrorDetalle("");
+        setMensajeFedex("");
+        try {
+            const actualizado = await programarRetiroFedexRequest({
+                token,
+                sampleSetId: ssId,
+                fechaRetiro: fechaRetiroFedex,
+                lugarRetiro: lugarRetiroFedex,
+            });
+            setDetalleRemoto(actualizado);
+            setRecargaId((n) => n + 1);
+            setMensajeFedex("Retiro programado con FedEx correctamente.");
+        } catch (err) {
+            setErrorDetalle(err?.message || "No se pudo programar el retiro con FedEx.");
+        } finally {
+            setProgramandoFedexId(null);
+        }
+    }
+
+    async function handleSincronizarFedex(sampleSetId) {
+        if (!token || !sampleSetId || sincronizandoFedexId) return;
+        setSincronizandoFedexId(sampleSetId);
+        setErrorDetalle("");
+        setMensajeFedex("");
+        try {
+            const resp = await sincronizarFedexRequest({ token, sampleSetId });
+            if (resp?.sample_set) {
+                setDetalleRemoto(resp.sample_set);
+            }
+            if (resp?.transicion_realizada) {
+                setRecargaId((n) => n + 1);
+                window.dispatchEvent(new CustomEvent("avisos:actualizar"));
+                setMensajeFedex(
+                    "FedEx confirmó el retiro del paquete. El sample-set y sus estudios pasaron a En viaje a Corea."
+                );
+            } else {
+                setMensajeFedex(
+                    resp?.mensaje ||
+                        `Estado actual en FedEx: ${resp?.retiro_fedex_estado || "PROGRAMADO"}.`
+                );
+            }
+        } catch (err) {
+            setErrorDetalle(
+                err?.message || "No se pudo consultar el seguimiento en FedEx."
+            );
+        } finally {
+            setSincronizandoFedexId(null);
+        }
+    }
+
+    useEffect(() => {
+        if (
+            !token ||
+            !esAdmin ||
+            !sampleSetDetalle?.id ||
+            sampleSetDetalle.estado !== "cerrado" ||
+            !sampleSetDetalle.retiro_fedex_pedido_id ||
+            !sampleSetDetalle.retiro_fedex_fecha
+        ) {
+            return;
+        }
+        const fechaMs = new Date(sampleSetDetalle.retiro_fedex_fecha).getTime();
+        if (Number.isNaN(fechaMs) || Date.now() < fechaMs) {
+            return;
+        }
+        const clave = `${sampleSetDetalle.id}:${sampleSetDetalle.retiro_fedex_pedido_id}`;
+        if (autoSyncFedexRef.current.has(clave)) return;
+        autoSyncFedexRef.current.add(clave);
+
+        const controller = new AbortController();
+        sincronizarFedexRequest({
+            token,
+            sampleSetId: sampleSetDetalle.id,
+            signal: controller.signal,
+        })
+            .then((resp) => {
+                if (controller.signal.aborted || !resp?.transicion_realizada) return;
+                if (resp.sample_set) {
+                    setDetalleRemoto(resp.sample_set);
+                }
+                setRecargaId((n) => n + 1);
+                window.dispatchEvent(new CustomEvent("avisos:actualizar"));
+                setMensajeFedex(
+                    "FedEx confirmó el retiro del paquete. El sample-set y sus estudios pasaron a En viaje a Corea."
+                );
+            })
+            .catch(() => {
+                // El usuario puede consultar manualmente desde el botón
+            });
+
+        return () => controller.abort();
+    }, [token, esAdmin, sampleSetDetalle]);
 
     if (!esAdmin) {
         return (
@@ -302,7 +439,9 @@ export default function SampleSetsAdminPage({ sesion }) {
                                                             "border-slate-200 bg-slate-100 text-slate-700"
                                                             }`}
                                                     >
-                                                        {ETIQUETA_ESTADO[ss.estado] || ss.estado}
+                                                        {ss.estado === "cerrado" && ss.retiro_fedex_pedido_id
+                                                            ? "Cerrado · FedEx programado"
+                                                            : ETIQUETA_ESTADO[ss.estado] || ss.estado}
                                                     </span>
                                                 </div>
                                             </div>
@@ -415,6 +554,184 @@ export default function SampleSetsAdminPage({ sesion }) {
                                     </dd>
                                 </div>
                             </dl>
+
+                            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs">
+                                <div>
+                                    <p className="font-semibold text-slate-900">
+                                        Archivo CSV de exportación (Escenario 13)
+                                    </p>
+                                    <p className="mt-0.5 text-[11px] text-slate-500">
+                                        {sampleSetDetalle.csv_path
+                                            ? `Generado automáticamente (${sampleSetDetalle.cantidad_muestras} paciente${sampleSetDetalle.cantidad_muestras === 1 ? "" : "s"}).`
+                                            : "Se genera automáticamente cuando el lote se cierra (al llegar a 10 muestras o por Pompe urgente)."}
+                                    </p>
+                                </div>
+                                {sampleSetDetalle.csv_path ? (
+                                    <button
+                                        type="button"
+                                        onClick={() => handleDescargarCsv(sampleSetDetalle.id)}
+                                        disabled={descargandoCsvId === sampleSetDetalle.id}
+                                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B4F8A] px-3.5 py-2 text-[11px] font-semibold text-white transition hover:bg-[#093E6D] disabled:opacity-60"
+                                    >
+                                        {descargandoCsvId === sampleSetDetalle.id
+                                            ? "Descargando..."
+                                            : "Descargar CSV"}
+                                    </button>
+                                ) : (
+                                    <span className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-500">
+                                        Pendiente de cierre
+                                    </span>
+                                )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs">
+                                <div>
+                                    <p className="font-semibold text-slate-900">
+                                        Autorización para envío a Corea (FedEx)
+                                    </p>
+                                    <p className="mt-0.5 text-[11px] text-slate-500">
+                                        {sampleSetDetalle.estado === "abierto"
+                                            ? "Se habilita automáticamente al cerrar el lote junto con el CSV."
+                                            : sampleSetDetalle.autorizado_para_envio
+                                              ? "Autorizado directamente tras generar el CSV (integración con Ministerio de Salud omitida temporalmente)."
+                                              : "Pendiente de generación del CSV del lote."}
+                                    </p>
+                                </div>
+                                {sampleSetDetalle.estado === "abierto" ? (
+                                    <span className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-500">
+                                        Pendiente de cierre
+                                    </span>
+                                ) : sampleSetDetalle.habilitado_fedex ? (
+                                    <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800">
+                                        Autorizado · Listo para FedEx
+                                    </span>
+                                ) : sampleSetDetalle.retiro_fedex_pedido_id ? (
+                                    <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-800">
+                                        Retiro FedEx programado
+                                    </span>
+                                ) : (
+                                    <span className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600">
+                                        {sampleSetDetalle.autorizado_para_envio
+                                            ? "Autorizado"
+                                            : "Pendiente"}
+                                    </span>
+                                )}
+                            </div>
+
+                            {mensajeFedex && (
+                                <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900">
+                                    {mensajeFedex}
+                                </div>
+                            )}
+
+                            {sampleSetDetalle.retiro_fedex_pedido_id ? (
+                                <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 text-xs">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <p className="font-semibold text-indigo-950">
+                                            Retiro internacional con FedEx
+                                        </p>
+                                        <span className="rounded-full border border-indigo-200 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-indigo-800">
+                                            {sampleSetDetalle.estado === "en_viaje_a_corea"
+                                                ? "Retirado · En viaje a Corea"
+                                                : "Programado"}
+                                        </span>
+                                    </div>
+                                    <dl className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                        <div>
+                                            <dt className="text-[11px] font-medium text-slate-500">
+                                                Fecha y hora programada
+                                            </dt>
+                                            <dd className="mt-0.5 font-semibold text-slate-900">
+                                                {formatearFechaHora(sampleSetDetalle.retiro_fedex_fecha)}
+                                            </dd>
+                                        </div>
+                                        <div>
+                                            <dt className="text-[11px] font-medium text-slate-500">
+                                                Lugar de retiro
+                                            </dt>
+                                            <dd className="mt-0.5 font-semibold text-slate-900">
+                                                {sampleSetDetalle.retiro_fedex_lugar || "-"}
+                                            </dd>
+                                        </div>
+                                    </dl>
+                                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-indigo-200/70 pt-3">
+                                        <span className="text-[11px] text-slate-600">
+                                            {sampleSetDetalle.estado === "en_viaje_a_corea"
+                                                ? "Retirado por FedEx · El lote y sus estudios están En viaje a Corea."
+                                                : "Cuando FedEx informe RETIRADO, el lote y sus estudios pasarán a En viaje a Corea."}
+                                        </span>
+                                        {sampleSetDetalle.estado === "cerrado" && (
+                                            <button
+                                                type="button"
+                                                onClick={() =>
+                                                    handleSincronizarFedex(sampleSetDetalle.id)
+                                                }
+                                                disabled={
+                                                    sincronizandoFedexId === sampleSetDetalle.id
+                                                }
+                                                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-700 px-3.5 py-2 text-[11px] font-semibold text-white transition hover:bg-indigo-800 disabled:opacity-60"
+                                            >
+                                                {sincronizandoFedexId === sampleSetDetalle.id
+                                                    ? "Consultando FedEx..."
+                                                    : "Consultar estado en FedEx"}
+                                            </button>
+                                        )}
+                                    </div>
+                                </div>
+                            ) : sampleSetDetalle.habilitado_fedex ? (
+                                <form
+                                    onSubmit={handleProgramarFedex}
+                                    className="space-y-3 rounded-xl border border-slate-200 bg-[#F8FAFC] p-4 text-xs"
+                                >
+                                    <div>
+                                        <h3 className="font-semibold text-slate-900">
+                                            Programar retiro con FedEx
+                                        </h3>
+                                        <p className="mt-0.5 text-[11px] text-slate-500">
+                                            Días hábiles (lunes a viernes) entre las 09:00 y las 18:00 hs.
+                                        </p>
+                                    </div>
+                                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                        <label className="block">
+                                            <span className="text-[11px] font-semibold text-slate-700">
+                                                Fecha y hora de retiro
+                                            </span>
+                                            <input
+                                                type="datetime-local"
+                                                required
+                                                value={fechaRetiroFedex}
+                                                onChange={(e) => setFechaRetiroFedex(e.target.value)}
+                                                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#0B4F8A] focus:outline-none"
+                                            />
+                                        </label>
+                                        <label className="block">
+                                            <span className="text-[11px] font-semibold text-slate-700">
+                                                Lugar de retiro
+                                            </span>
+                                            <input
+                                                type="text"
+                                                required
+                                                maxLength={255}
+                                                value={lugarRetiroFedex}
+                                                onChange={(e) => setLugarRetiroFedex(e.target.value)}
+                                                placeholder={LUGAR_RETIRO_DEFAULT}
+                                                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#0B4F8A] focus:outline-none"
+                                            />
+                                        </label>
+                                    </div>
+                                    <div className="flex justify-end">
+                                        <button
+                                            type="submit"
+                                            disabled={programandoFedexId === sampleSetDetalle.id}
+                                            className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B4F8A] px-4 py-2 text-[11px] font-semibold text-white transition hover:bg-[#093E6D] disabled:opacity-60"
+                                        >
+                                            {programandoFedexId === sampleSetDetalle.id
+                                                ? "Programando retiro..."
+                                                : "Programar retiro con FedEx"}
+                                        </button>
+                                    </div>
+                                </form>
+                            ) : null}
 
                             <div>
                                 <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">

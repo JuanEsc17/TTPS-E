@@ -211,6 +211,30 @@ def test_listar_turnos_pendientes_toma_y_filtros(app, client, datos_toma_muestra
     assert len(resp_centro.get_json()["data"]) == 1
     assert resp_centro.get_json()["data"][0]["turno_id"] == datos_toma_muestra["turno_2"].id
 
+    # Filtro por rango semanal (fecha_desde / fecha_hasta) y marca puede_confirmar_hoy
+    hoy = date.today()
+    manana = hoy + timedelta(days=1)
+    items_por_id = {item["turno_id"]: item for item in data}
+    assert items_por_id[datos_toma_muestra["turno_1"].id]["puede_confirmar_hoy"] is True
+    assert items_por_id[datos_toma_muestra["turno_1"].id]["fecha_turno"] == hoy.isoformat()
+    assert items_por_id[datos_toma_muestra["turno_2"].id]["puede_confirmar_hoy"] is False
+    assert items_por_id[datos_toma_muestra["turno_2"].id]["fecha_turno"] == manana.isoformat()
+
+    resp_rango = client.get(
+        f"/api/v1/muestras/pendientes?fecha_desde={hoy.isoformat()}&fecha_hasta={hoy.isoformat()}",
+        headers=headers,
+    )
+    assert resp_rango.status_code == 200
+    assert [item["turno_id"] for item in resp_rango.get_json()["data"]] == [
+        datos_toma_muestra["turno_1"].id
+    ]
+
+    resp_rango_err = client.get(
+        f"/api/v1/muestras/pendientes?fecha_desde={manana.isoformat()}&fecha_hasta={hoy.isoformat()}",
+        headers=headers,
+    )
+    assert resp_rango_err.status_code == 422
+
     # Filtro invalido devuelve 422
     resp_err = client.get("/api/v1/muestras/pendientes?fecha=fecha-invalida", headers=headers)
     assert resp_err.status_code == 422
@@ -255,9 +279,10 @@ def test_registrar_toma_muestra_exitoso(app, client, session, datos_toma_muestra
 
 
 def test_registrar_toma_con_fecha_explicita_e_invalida(app, client, session, datos_toma_muestra):
-    """Acepta tomada_en ISO-8601 valido y rechaza formato invalido con 422."""
+    """Acepta tomada_en ISO-8601 del dia actual y rechaza formato o fecha ajena con 422."""
     headers = _auth_header_para(app, datos_toma_muestra["u_admin"])
-    turno = datos_toma_muestra["turno_2"]
+    turno = datos_toma_muestra["turno_1"]
+    hoy = date.today()
 
     resp_bad = client.post(
         f"/api/v1/muestras/turnos/{turno.id}/toma",
@@ -266,17 +291,60 @@ def test_registrar_toma_con_fecha_explicita_e_invalida(app, client, session, dat
     )
     assert resp_bad.status_code == 422
 
-    fecha_toma = "2026-11-18T11:15:00"
+    fecha_otro_dia = datetime.combine(hoy - timedelta(days=1), time(11, 15)).isoformat()
+    resp_otro_dia = client.post(
+        f"/api/v1/muestras/turnos/{turno.id}/toma",
+        headers=headers,
+        json={"tomada_en": fecha_otro_dia},
+    )
+    assert resp_otro_dia.status_code == 422
+
+    fecha_toma = datetime.combine(hoy, time(11, 15))
     resp_ok = client.post(
         f"/api/v1/muestras/turnos/{turno.id}/toma",
         headers=headers,
-        json={"tomada_en": fecha_toma},
+        json={"tomada_en": fecha_toma.isoformat()},
     )
     assert resp_ok.status_code == 201
     muestra = session.execute(
         select(Muestra).where(Muestra.turno_id == turno.id)
     ).scalar_one()
-    assert muestra.tomada_en == datetime(2026, 11, 18, 11, 15, 0)
+    assert muestra.tomada_en == fecha_toma
+
+
+def test_rechazo_toma_turno_otra_fecha_futuro_y_pasado(app, client, session, datos_toma_muestra):
+    """No permite confirmar asistencia/toma si el turno es futuro o de un dia anterior."""
+    headers = _auth_header_para(app, datos_toma_muestra["u_admin"])
+    turno_futuro = datos_toma_muestra["turno_2"]
+    est_futuro = datos_toma_muestra["est_2"]
+
+    resp_futuro = client.post(
+        f"/api/v1/muestras/turnos/{turno_futuro.id}/toma",
+        headers=headers,
+        json={},
+    )
+    assert resp_futuro.status_code == 409
+    assert "futura" in resp_futuro.get_json()["error"].lower()
+    session.refresh(turno_futuro)
+    session.refresh(est_futuro)
+    assert turno_futuro.asistio is None
+    assert est_futuro.estado == EstadoEstudio.TURNO_SACADO
+
+    # Turno pendiente de ayer (aun sin procesar ausencia) tampoco admite confirmacion hoy
+    turno_futuro.inicio = datetime.combine(date.today() - timedelta(days=1), time(10, 30))
+    session.commit()
+
+    resp_pasado = client.post(
+        f"/api/v1/muestras/turnos/{turno_futuro.id}/toma",
+        headers=headers,
+        json={},
+    )
+    assert resp_pasado.status_code == 409
+    assert "anterior" in resp_pasado.get_json()["error"].lower()
+    muestras = session.execute(
+        select(Muestra).where(Muestra.turno_id == turno_futuro.id)
+    ).scalars().all()
+    assert muestras == []
 
 
 def test_rechazo_sin_sesion_y_por_rol_no_autorizado(app, client, datos_toma_muestra):

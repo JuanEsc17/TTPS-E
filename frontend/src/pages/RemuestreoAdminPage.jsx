@@ -4,6 +4,8 @@ import {
     solicitarRemuestreoRequest,
 } from "../api/muestras";
 
+const ESTUDIOS_POR_PAGINA = 5;
+
 const MOTIVOS_DESCARTE = [
     { value: "adn_insuficiente", label: "ADN insuficiente" },
     { value: "desnaturalizada", label: "Muestra desnaturalizada" },
@@ -13,6 +15,25 @@ const FILTROS_INICIALES = {
     dni: "",
     estudioId: "",
 };
+
+function obtenerPaginasVisibles(paginaActual, totalPaginas) {
+    if (totalPaginas <= 7) {
+        return Array.from({ length: totalPaginas }, (_, idx) => idx + 1);
+    }
+    const paginas = new Set([1, totalPaginas, paginaActual - 1, paginaActual, paginaActual + 1]);
+    const ordenadas = Array.from(paginas)
+        .filter((p) => p >= 1 && p <= totalPaginas)
+        .sort((a, b) => a - b);
+
+    const resultado = [];
+    for (let i = 0; i < ordenadas.length; i += 1) {
+        if (i > 0 && ordenadas[i] - ordenadas[i - 1] > 1) {
+            resultado.push(`ellipsis-${ordenadas[i - 1]}`);
+        }
+        resultado.push(ordenadas[i]);
+    }
+    return resultado;
+}
 
 function soloDigitos(valor) {
     return String(valor || "").replace(/\D/g, "");
@@ -38,6 +59,7 @@ export default function RemuestreoAdminPage({ sesion }) {
     const [estudios, setEstudios] = useState([]);
     const [cargando, setCargando] = useState(Boolean(token && esAdmin));
     const [filtrosForm, setFiltrosForm] = useState(FILTROS_INICIALES);
+    const [paginaActual, setPaginaActual] = useState(1);
     const [estudioSeleccionadoId, setEstudioSeleccionadoId] = useState(null);
 
     const [motivoDescarte, setMotivoDescarte] = useState("adn_insuficiente");
@@ -110,13 +132,30 @@ export default function RemuestreoAdminPage({ sesion }) {
         });
     }, [estudios, filtrosForm.dni, filtrosForm.estudioId]);
 
+    const totalPaginas = Math.max(
+        1,
+        Math.ceil(estudiosVisibles.length / ESTUDIOS_POR_PAGINA)
+    );
+    const paginaSegura = Math.min(Math.max(1, paginaActual), totalPaginas);
+    const inicioPagina = (paginaSegura - 1) * ESTUDIOS_POR_PAGINA;
+
+    const estudiosPaginados = useMemo(
+        () => estudiosVisibles.slice(inicioPagina, inicioPagina + ESTUDIOS_POR_PAGINA),
+        [estudiosVisibles, inicioPagina]
+    );
+
+    const paginasVisibles = useMemo(
+        () => obtenerPaginasVisibles(paginaSegura, totalPaginas),
+        [paginaSegura, totalPaginas]
+    );
+
     const estudioActivo = useMemo(() => {
-        if (estudiosVisibles.length === 0) return null;
+        if (estudiosPaginados.length === 0) return null;
         return (
-            estudiosVisibles.find((e) => e.estudio_id === estudioSeleccionadoId) ||
-            estudiosVisibles[0]
+            estudiosPaginados.find((e) => e.estudio_id === estudioSeleccionadoId) ||
+            estudiosPaginados[0]
         );
-    }, [estudiosVisibles, estudioSeleccionadoId]);
+    }, [estudiosPaginados, estudioSeleccionadoId]);
 
     if (!esAdmin) {
         return (
@@ -126,10 +165,18 @@ export default function RemuestreoAdminPage({ sesion }) {
         );
     }
 
+    function cambiarPagina(nuevaPagina) {
+        const acotada = Math.min(Math.max(1, nuevaPagina), totalPaginas);
+        setPaginaActual(acotada);
+        setConfirmando(false);
+        setError("");
+    }
+
     function handleAplicarFiltros(e) {
         e.preventDefault();
         setError("");
         setResultadoExito(null);
+        setPaginaActual(1);
         recargarLista();
     }
 
@@ -137,6 +184,7 @@ export default function RemuestreoAdminPage({ sesion }) {
         setError("");
         setResultadoExito(null);
         setFiltrosForm(FILTROS_INICIALES);
+        setPaginaActual(1);
     }
 
     function handleSolicitarConfirmacion(e) {
@@ -236,6 +284,7 @@ export default function RemuestreoAdminPage({ sesion }) {
                             onChange={(e) => {
                                 const limpio = soloDigitos(e.target.value);
                                 setFiltrosForm((prev) => ({ ...prev, dni: limpio }));
+                                setPaginaActual(1);
                             }}
                             placeholder="Solo números (ej: 61100101)"
                             className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3 py-2 text-xs text-slate-900 focus:border-[#0B4F8A] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B4F8A]/15"
@@ -259,6 +308,7 @@ export default function RemuestreoAdminPage({ sesion }) {
                             onChange={(e) => {
                                 const limpio = soloDigitos(e.target.value);
                                 setFiltrosForm((prev) => ({ ...prev, estudioId: limpio }));
+                                setPaginaActual(1);
                             }}
                             placeholder="Solo números (ej: 25)"
                             className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3 py-2 text-xs text-slate-900 focus:border-[#0B4F8A] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B4F8A]/15"
@@ -325,10 +375,19 @@ export default function RemuestreoAdminPage({ sesion }) {
                     aria-label="Estudios elegibles para remuestreo"
                     className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-6"
                 >
-                    <div className="flex items-center justify-between">
-                        <h2 className="text-sm font-semibold text-slate-900">
-                            Estudios en viaje a Corea
-                        </h2>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                            <h2 className="text-sm font-semibold text-slate-900">
+                                Estudios en viaje a Corea
+                            </h2>
+                            {estudiosVisibles.length > 0 && (
+                                <p className="text-[11px] text-slate-500">
+                                    Mostrando {inicioPagina + 1}–
+                                    {Math.min(inicioPagina + ESTUDIOS_POR_PAGINA, estudiosVisibles.length)} de{" "}
+                                    {estudiosVisibles.length} · Página {paginaSegura} de {totalPaginas}
+                                </p>
+                            )}
+                        </div>
                         <span className="rounded-full bg-[#EAF2FA] px-2.5 py-0.5 text-[11px] font-semibold text-[#0B4F8A]">
                             {estudiosVisibles.length}
                         </span>
@@ -344,62 +403,118 @@ export default function RemuestreoAdminPage({ sesion }) {
                             vigente para los filtros aplicados.
                         </p>
                     ) : (
-                        <ul className="mt-4 space-y-2.5">
-                            {estudiosVisibles.map((est) => {
-                                const seleccionado = estudioActivo?.estudio_id === est.estudio_id;
-                                return (
-                                    <li key={est.estudio_id}>
-                                        <button
-                                            type="button"
-                                            onClick={() => {
-                                                setEstudioSeleccionadoId(est.estudio_id);
-                                                setConfirmando(false);
-                                                setError("");
-                                                setResultadoExito(null);
-                                            }}
-                                            className={`w-full rounded-xl border p-3.5 text-left transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B4F8A] ${
-                                                seleccionado
-                                                    ? "border-[#0B4F8A] bg-[#EAF2FA]/60"
-                                                    : "border-slate-200 hover:border-slate-300 hover:bg-slate-50/70"
-                                            }`}
-                                        >
-                                            <div className="flex flex-wrap items-center justify-between gap-2">
-                                                <div className="flex items-center gap-2">
-                                                    <span className="text-sm font-semibold text-slate-900">
-                                                        Estudio #{est.estudio_id}
-                                                    </span>
-                                                    {est.muestra_vigente?.sample_set_id && (
-                                                        <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
-                                                            SampleSet #{est.muestra_vigente.sample_set_id}
+                        <>
+                            <ul className="mt-4 space-y-2.5">
+                                {estudiosPaginados.map((est) => {
+                                    const seleccionado = estudioActivo?.estudio_id === est.estudio_id;
+                                    return (
+                                        <li key={est.estudio_id}>
+                                            <button
+                                                type="button"
+                                                onClick={() => {
+                                                    setEstudioSeleccionadoId(est.estudio_id);
+                                                    setConfirmando(false);
+                                                    setError("");
+                                                    setResultadoExito(null);
+                                                }}
+                                                className={`w-full rounded-xl border p-3.5 text-left transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B4F8A] ${
+                                                    seleccionado
+                                                        ? "border-[#0B4F8A] bg-[#EAF2FA]/60"
+                                                        : "border-slate-200 hover:border-slate-300 hover:bg-slate-50/70"
+                                                }`}
+                                            >
+                                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                                    <div className="flex items-center gap-2">
+                                                        <span className="text-sm font-semibold text-slate-900">
+                                                            Estudio #{est.estudio_id}
                                                         </span>
-                                                    )}
-                                                </div>
-                                                <div className="flex items-center gap-1.5">
-                                                    {est.es_pompe_urgente && (
-                                                        <span className="rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-red-700">
-                                                            Pompe urgente
+                                                        {est.muestra_vigente?.sample_set_id && (
+                                                            <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                                                                SampleSet #{est.muestra_vigente.sample_set_id}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    <div className="flex items-center gap-1.5">
+                                                        {est.es_pompe_urgente && (
+                                                            <span className="rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-red-700">
+                                                                Pompe urgente
+                                                            </span>
+                                                        )}
+                                                        <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-800">
+                                                            {est.estado_estudio}
                                                         </span>
-                                                    )}
-                                                    <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-800">
-                                                        {est.estado_estudio}
-                                                    </span>
+                                                    </div>
                                                 </div>
-                                            </div>
 
-                                            <p className="mt-1.5 text-xs font-medium text-slate-800">
-                                                {est.paciente_nombre || "Paciente"} · DNI{" "}
-                                                {est.paciente_dni || "-"}
-                                            </p>
-                                            <p className="mt-0.5 text-[11px] text-slate-500">
-                                                {est.patologia_nombre || "Patología"} · Muestra #
-                                                {est.muestra_vigente?.muestra_id || "-"} · Toma:{" "}
-                                                {formatearFechaHora(est.muestra_vigente?.tomada_en)}
-                                            </p>
-                                        </button>
-                                    </li>
-                                );
-                            })}
-                        </ul>
+                                                <p className="mt-1.5 text-xs font-medium text-slate-800">
+                                                    {est.paciente_nombre || "Paciente"} · DNI{" "}
+                                                    {est.paciente_dni || "-"}
+                                                </p>
+                                                <p className="mt-0.5 text-[11px] text-slate-500">
+                                                    {est.patologia_nombre || "Patología"} · Muestra #
+                                                    {est.muestra_vigente?.muestra_id || "-"} · Toma:{" "}
+                                                    {formatearFechaHora(est.muestra_vigente?.tomada_en)}
+                                                </p>
+                                            </button>
+                                        </li>
+                                    );
+                                })}
+                            </ul>
+
+                            {totalPaginas > 1 && (
+                                <nav
+                                    aria-label="Paginación de estudios en viaje a Corea"
+                                    className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3"
+                                >
+                                    <button
+                                        type="button"
+                                        onClick={() => cambiarPagina(paginaSegura - 1)}
+                                        disabled={paginaSegura <= 1}
+                                        className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                                    >
+                                        ‹ Anterior
+                                    </button>
+
+                                    <div className="flex flex-wrap items-center gap-1">
+                                        {paginasVisibles.map((item) =>
+                                            typeof item === "string" ? (
+                                                <span
+                                                    key={item}
+                                                    className="px-1.5 text-xs text-slate-400"
+                                                >
+                                                    …
+                                                </span>
+                                            ) : (
+                                                <button
+                                                    key={item}
+                                                    type="button"
+                                                    aria-current={
+                                                        item === paginaSegura ? "page" : undefined
+                                                    }
+                                                    onClick={() => cambiarPagina(item)}
+                                                    className={`min-w-[2rem] rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                                                        item === paginaSegura
+                                                            ? "bg-[#0B4F8A] text-white"
+                                                            : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                                                    }`}
+                                                >
+                                                    {item}
+                                                </button>
+                                            )
+                                        )}
+                                    </div>
+
+                                    <button
+                                        type="button"
+                                        onClick={() => cambiarPagina(paginaSegura + 1)}
+                                        disabled={paginaSegura >= totalPaginas}
+                                        className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                                    >
+                                        Siguiente ›
+                                    </button>
+                                </nav>
+                            )}
+                        </>
                     )}
                 </aside>
 
