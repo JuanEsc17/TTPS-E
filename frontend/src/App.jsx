@@ -33,6 +33,8 @@ import CuponesGerenciaPage from "./pages/CuponesGerenciaPage";
 import PagarEstudioPage from "./pages/PagarEstudioPage";
 import RetornoPagoPage from "./pages/RetornoPagoPage";
 import SeguimientoVusPage from "./pages/SeguimientoVusPage";
+import CarteraCuponesPage from "./pages/CarteraCuponesPage";
+import MisCuponesPage from "./pages/MisCuponesPage";
 
 
 const RUTAS_INICIO = [
@@ -102,6 +104,14 @@ export default function App() {
           <Route
             path="/gerencia/cupones"
             element={<CuponesGerenciaPage sesion={sesion} />}
+          />
+          <Route 
+            path="/medico/cupones" 
+            element={<CarteraCuponesPage sesion={sesion} />} 
+          />
+          <Route 
+            path="/paciente/cupones" 
+            element={<MisCuponesPage sesion={sesion} />} 
           />
           <Route
             path="/gerencia/patologias"

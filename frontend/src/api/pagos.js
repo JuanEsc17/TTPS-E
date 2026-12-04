@@ -34,3 +34,11 @@ export function iniciarPagoRequest({ token, estudioId, cantidadCuotas, codigoCup
     }
     return requestPagos(`/api/v1/estudios/${estudioId}/pagos`, { token, method: "POST", body });
 }
+
+export function listarCuotasEstudioRequest({ token, estudioId, signal }) {
+    return requestPagos(`/api/v1/estudios/${estudioId}/cuotas`, { token, signal });
+}
+
+export function pagarCuotaRequest({ token, cuotaId }) {
+    return requestPagos(`/api/v1/cuotas/${cuotaId}/pagar`, { token, method: "POST" });
+}

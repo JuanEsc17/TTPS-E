@@ -187,6 +187,39 @@ class EconomiaRepo:
         return db.session.scalars(stmt).first()
 
     @staticmethod
+    def obtener_cuota_bloqueada(cuota_id: int) -> Cuota | None:
+        """Obtiene una cuota con bloqueo de fila (SELECT ... FOR UPDATE)."""
+        stmt = select(Cuota).where(Cuota.id == cuota_id).with_for_update()
+        return db.session.scalars(stmt).first()
+
+    @staticmethod
+    def obtener_pago_bloqueado(pago_id: int) -> Pago | None:
+        """Obtiene un pago con bloqueo de fila (SELECT ... FOR UPDATE)."""
+        stmt = select(Pago).where(Pago.id == pago_id).with_for_update()
+        return db.session.scalars(stmt).first()
+
+    @staticmethod
+    def listar_cuotas_de_pago(pago_id: int) -> list[Cuota]:
+        """Todas las cuotas de un pago ordenadas por numero_cuota."""
+        stmt = select(Cuota).where(Cuota.pago_id == pago_id).order_by(Cuota.numero_cuota.asc())
+        return list(db.session.scalars(stmt).all())
+
+    @staticmethod
+    def listar_cuotas_vencibles(hoy: date) -> list[Cuota]:
+        """Cuotas pendientes cuyo vencimiento ya paso, pertenecientes a pagos activos."""
+        stmt = (
+            select(Cuota)
+            .join(Cuota.pago)
+            .where(
+                Cuota.estado == EstadoCuota.PENDIENTE,
+                Cuota.fecha_vencimiento < hoy,
+                Pago.anulado.is_(False),
+            )
+            .order_by(Cuota.fecha_vencimiento.asc(), Cuota.id.asc())
+        )
+        return list(db.session.scalars(stmt).all())
+
+    @staticmethod
     def guardar_cambios() -> None:
         db.session.commit()
 

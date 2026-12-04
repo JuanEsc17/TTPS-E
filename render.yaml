@@ -49,6 +49,14 @@ services:
         sync: false
       - key: OBRA_SOCIAL_API_KEY
         sync: false
+      - key: MERCADOPAGO_ACCESS_TOKEN
+        sync: false
+      - key: MERCADOPAGO_WEBHOOK_SECRET
+        sync: false
+      - key: MERCADOPAGO_NOTIFICATION_URL
+        sync: false
+      - key: FRONTEND_URL
+        value: https://ttps-exoma-frontend.onrender.com
 
   # Frontend React + Vite (Static Site gratuito con proxy /api -> backend)
   - type: web

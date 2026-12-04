@@ -266,7 +266,7 @@ def test_tc11_api_respuesta_invalida(app, client, session, monkeypatch, gerente,
 
 def test_tc12_codigo_duplicado(app, client, session, monkeypatch, gerente, caplog):
     usuario, medico = gerente
-    session.add(Cupon(codigo="COD00000", descuento_porcentaje=Decimal("10"), gerente_id=medico.id))
+    session.add(Cupon(codigo="COD00000", descuento_porcentaje=Decimal(10), gerente_id=medico.id))
     session.commit()
     _usar_fake(monkeypatch, _CuponesFake())
 

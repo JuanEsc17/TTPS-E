@@ -11,16 +11,19 @@ const MENU_POR_ROL = {
         { to: "/paciente/mis-turnos", label: "Mis turnos" },
         { to: "/paciente/medicos-autorizados", label: "Médicos autorizados" },
         { to: "/chatbot", label: "Asistente de patologías" },
+        { to: "/paciente/cupones", label: "Mis cupones" },
     ],
     medico: [
         { to: "/medico/estudios", label: "Estudios" },
         { to: "/seguimiento-vus", label: "Seguimiento VUS" },
         { to: "/medico/pacientes", label: "Pacientes" },
         { to: "/medico/pacientes/nuevo", label: "Alta de paciente" },
+        { to: "/medico/cupones", label: "Cupones" },
     ],
     gerente_medico: [
         { to: "/gerencia/patologias", label: "Patologías" },
-        { to: "/gerencia/cupones", label: "Cupones" },
+        { to: "/gerencia/cupones", label: "Crear cupones" },
+        { to: "/medico/cupones", label: "Cartera de cupones" },
         { to: "/medico/estudios", label: "Estudios" },
         { to: "/seguimiento-vus", label: "Seguimiento VUS" },
         { to: "/medico/pacientes", label: "Pacientes" },
@@ -62,10 +65,10 @@ function obtenerIniciales(usuario) {
 export default function Layout({ sesion, onCerrarSesion }) {
     const [menuAbierto, setMenuAbierto] = useState(false);
     const [cerrando, setCerrando] = useState(false);
-    const { pathname } = useLocation();
+    const { pathname, search } = useLocation();
 
     if (!sesion?.access_token) {
-        return <Navigate to="/login" replace />;
+        return <Navigate to="/login" state={{ from: `${pathname}${search}` }} replace />;
     }
 
     async function handleCerrarSesion() {

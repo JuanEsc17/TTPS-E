@@ -64,6 +64,29 @@ def listar_mis_avisos():
     return resp
 
 
+@resultados_bp.patch("/avisos/<int:aviso_id>/leer")
+@requiere_sesion()
+def marcar_mi_aviso_leido(aviso_id: int):
+    datos = resultado_service.marcar_aviso_leido(
+        aviso_id=aviso_id,
+        usuario=g.usuario_actual,
+    )
+    resp = make_response(jsonify({"ok": True, **datos}), 200)
+    resp.headers["Cache-Control"] = "private, no-store"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    return resp
+
+
+@resultados_bp.patch("/avisos/leer-todos")
+@requiere_sesion()
+def marcar_todos_mis_avisos_leidos():
+    datos = resultado_service.marcar_todos_avisos_leidos(usuario=g.usuario_actual)
+    resp = make_response(jsonify({"ok": True, **datos}), 200)
+    resp.headers["Cache-Control"] = "private, no-store"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    return resp
+
+
 @resultados_bp.get("/estudios/mis-estudios")
 @requiere_sesion()
 def listar_mis_estudios_resultados():

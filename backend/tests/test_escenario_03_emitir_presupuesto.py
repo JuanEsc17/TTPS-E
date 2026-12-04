@@ -177,7 +177,7 @@ def datos_presupuesto(session):
 
 @pytest.mark.parametrize(
     ("cantidad_genes", "esperado"),
-    [(1, Decimal("500")), (5, Decimal("500")), (6, Decimal("530")), (8, Decimal("590"))],
+     [(1, Decimal(500)), (5, Decimal(500)), (6, Decimal(530)), (8, Decimal(590))],
 )
 def test_calcular_precio(cantidad_genes, esperado):
     """500 USD hasta 5 genes + 30 USD por cada gen adicional."""
