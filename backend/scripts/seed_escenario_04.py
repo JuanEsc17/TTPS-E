@@ -81,28 +81,28 @@ CASOS: list[dict] = [
         "email": "seed.os1@exoma.test", "nombre": "Martin", "apellido": "Gomez", "dni": "62200401",
         "fecha_nacimiento": date(1988, 3, 14), "patologia": "Enfermedad de Fabry",
         "estado": EstadoEstudio.PENDIENTE_AUTORIZACION, "obra_social": "OSDE", "genes": 7,
-        "es_pompe_urgente": False, "solicitud": "OS-SEED-0001",
+        "es_pompe_urgente": False, "solicitud": None,
         "prueba": "TC-01: autorizar -> Autorizado + Pago obra social",
     },
     {
         "email": "seed.os2@exoma.test", "nombre": "Carolina", "apellido": "Vera", "dni": "62200402",
         "fecha_nacimiento": date(1993, 8, 2), "patologia": "Enfermedad de Gaucher",
         "estado": EstadoEstudio.PENDIENTE_AUTORIZACION, "obra_social": "Swiss Medical", "genes": 5,
-        "es_pompe_urgente": False, "solicitud": "OS-SEED-0002",
+        "es_pompe_urgente": False, "solicitud": None,
         "prueba": "TC-02: rechazar -> Rechazado, sin pago",
     },
     {
         "email": "seed.os3@exoma.test", "nombre": "Bautista", "apellido": "Ruiz", "dni": "62200403",
         "fecha_nacimiento": date.today() - timedelta(days=75), "patologia": "Enfermedad de Pompe",
         "estado": EstadoEstudio.PENDIENTE_AUTORIZACION, "obra_social": "IOMA", "genes": 5,
-        "es_pompe_urgente": True, "solicitud": "OS-SEED-0003",
+        "es_pompe_urgente": True, "solicitud": None,
         "prueba": "Pompe urgente: debe aparecer primero en la bandeja (IOMA 100%)",
     },
     {
         "email": "seed.os4@exoma.test", "nombre": "Florencia", "apellido": "Ibarra", "dni": "62200404",
         "fecha_nacimiento": date(1981, 12, 9), "patologia": "Enfermedad de Fabry",
         "estado": EstadoEstudio.PENDIENTE_AUTORIZACION, "obra_social": "OSDE", "genes": 5,
-        "es_pompe_urgente": False, "solicitud": "OS-SEED-0004",
+        "es_pompe_urgente": False, "solicitud": None,
         "prueba": "TC-03 error: autorizar con SEEDOSUSADO o SEEDOSAJENO -> 422 CUPON_NO_VIGENTE",
     },
     {
@@ -116,7 +116,7 @@ CASOS: list[dict] = [
         "email": "seed.os6@exoma.test", "nombre": "Agustina", "apellido": "Molina", "dni": "62200406",
         "fecha_nacimiento": date(1990, 1, 19), "patologia": "Enfermedad de Fabry",
         "estado": EstadoEstudio.AUTORIZADO, "obra_social": "OSDE", "genes": 5,
-        "es_pompe_urgente": False, "solicitud": "OS-SEED-0006",
+        "es_pompe_urgente": False, "solicitud": None,
         "prueba": "TC-05: POST /autorizaciones de nuevo -> 409 ESTADO_ESTUDIO_INVALIDO",
     },
 ]
@@ -405,3 +405,4 @@ if __name__ == "__main__":
         )
     print(f"\nCupones locales: {CUPON_USADO} (usado) y {CUPON_AJENO} (de otro paciente) -> usar sobre seed.os4")
     print("TC-06 (403): POST /api/v1/estudios/<id>/autorizaciones logueado como cualquier seed.os*@exoma.test")
+    print("Requiere OBRA_SOCIAL_API_KEY en el .env. Para seed.os5: buscar por ejemplo 'osde'.")
