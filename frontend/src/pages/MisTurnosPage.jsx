@@ -38,6 +38,7 @@ function obtenerAlertaAusencias(ausencias, maxAusencias = 5) {
 
 const FILTROS = [
     { id: "Activos", label: "Activos" },
+    { id: "Asistido", label: "Asistidos" },
     { id: "Cancelado", label: "Cancelados" },
     { id: "Ausente", label: "Ausentes" },
 ];
@@ -114,10 +115,11 @@ export default function MisTurnosPage({ sesion }) {
                 const lista = Array.isArray(data) ? data : [];
                 setTurnos(lista);
                 if (lista.length > 0) {
-                    const activo = lista.find(
-                        (t) => t.estado_turno === "Confirmado" || t.estado_turno === "Asistido"
-                    );
-                    setSeleccionadoId((prev) => prev ?? (activo ? activo.turno_id : lista[0].turno_id));
+                    const activo =
+                        lista.find((t) => t.estado_turno === "Confirmado") ||
+                        lista.find((t) => t.estado_turno === "Asistido") ||
+                        lista[0];
+                    setSeleccionadoId((prev) => prev ?? activo.turno_id);
                 }
                 setError("");
             })
@@ -136,11 +138,12 @@ export default function MisTurnosPage({ sesion }) {
     const conteos = useMemo(() => {
         const mapa = {
             Activos: 0,
+            Asistido: 0,
             Cancelado: 0,
             Ausente: 0,
         };
         for (const t of turnos) {
-            if (t.estado_turno === "Confirmado" || t.estado_turno === "Asistido") {
+            if (t.estado_turno === "Confirmado") {
                 mapa.Activos += 1;
             } else if (mapa[t.estado_turno] !== undefined) {
                 mapa[t.estado_turno] += 1;
@@ -151,9 +154,7 @@ export default function MisTurnosPage({ sesion }) {
 
     const turnosFiltrados = useMemo(() => {
         if (filtro === "Activos") {
-            return turnos.filter(
-                (t) => t.estado_turno === "Confirmado" || t.estado_turno === "Asistido"
-            );
+            return turnos.filter((t) => t.estado_turno === "Confirmado");
         }
         return turnos.filter((t) => t.estado_turno === filtro);
     }, [turnos, filtro]);
