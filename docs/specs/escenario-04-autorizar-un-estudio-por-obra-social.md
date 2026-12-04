@@ -1,5 +1,5 @@
 # WORKFLOW: Escenario 4 – Autorizar un estudio por obra social
-**Versión**: 1.2
+**Versión**: 1.3
 **Fecha**: 2026-11-17
 **Autor**: Workflow Architect
 **Estado**: Approved
@@ -86,6 +86,26 @@
   - **Operator sees**: Lock transaccional sobre `estudios.id == estudio_id`.
   - **Database**: Lectura `FOR UPDATE` en `estudios`, `presupuestos`, `obras_sociales`, `autorizaciones`.
   - **Logs**: `[economia_service] STEP 1 iniciado estudio_id=<id> resultado=<res> admin_id=<uid>`
+
+---
+### STEP 1.5: Resolución en la `API de obras sociales`
+**Actor**: `service` (`economia_service`) -> `clients` (`obras_sociales_client`)
+**Action**:
+1. Si la `Autorizacion` pendiente no tiene `solicitud_externa_id` (la API estaba caída al crearla), se da de alta la solicitud (`POST /solicitudes`).
+2. Se consulta la solicitud (`GET /solicitudes/{id}`). Si está `pendiente`, se informa la decisión del `Administrativo` llamando a `urls_simulacion.autorizar` o `urls_simulacion.rechazar` (con `motivo_rechazo`) y se vuelve a consultar.
+3. El estado que confirma la API debe coincidir con el `resultado` pedido. Si ya estaba resuelto igual (reintento), se continúa sin volver a simular.
+4. Si es autorizada, el `porcentaje_cobertura` que devuelve la API se usa en STEP 2 (si no viene, el de la `Obra social` local).
+**Timeout**: `5s`
+**Input**: `Estudio`, `Autorizacion` pendiente, `resultado`, `motivo_rechazo`.
+**Output on SUCCESS**: `porcentaje_cobertura` confirmado por la API -> `GO TO STEP 2`
+**Output on FAILURE**:
+  - `FAILURE(transient_external_error)`: API caída -> `return 502 Bad Gateway` (`code: "OBRAS_SOCIALES_API_UNAVAILABLE"`, `retryable: true`); el `Estudio` sigue en `Pendiente de autorización`.
+  - `FAILURE(conflict)`: la API tiene la solicitud con el resultado contrario -> `return 409 Conflict` (`code: "RESULTADO_DISTINTO_EN_OBRA_SOCIAL"`).
+
+**Observable states during this step**:
+  - **Customer/Actor (`Administrativo`) sees**: `"Informando la resolución a la obra social..."`.
+  - **Database**: `autorizaciones.solicitud_externa_id` se completa si estaba vacío; sin otros cambios.
+  - **Logs**: `[economia_service] STEP 1.5 estudio_id=<id> solicitud=<sid> porcentaje_api=<pct>`
 
 ---
 
@@ -221,11 +241,13 @@
 **Payload**:
 ```json
 {
-  "resultado": "autorizada",
-  "solicitud_externa_id": "OS-2026-00981",
+  "resultado": "rechazada",
+  "motivo_rechazo": "Prestación no incluida en el plan del afiliado",
   "codigo_cupon": null
 }
 ```
+- `motivo_rechazo`: obligatorio si `resultado == "rechazada"` (3 a 500 caracteres); se informa a la `API de obras sociales` y al `Paciente`.
+- `solicitud_externa_id`: ya no se envía; lo gestiona el sistema con la `API de obras sociales` (STEP 1.5).
 **Success response** (`200 OK`):
 ```json
 {
@@ -248,7 +270,7 @@
   }
 }
 ```
-**Failure response** (`403` / `404` / `409` / `422` / `502`):
+**Failure response** (`403` / `404` / `409` / `422` / `502`; incluye `409 RESULTADO_DISTINTO_EN_OBRA_SOCIAL` y `502 OBRAS_SOCIALES_API_UNAVAILABLE` del STEP 1.5):
 ```json
 {
   "ok": false,
@@ -267,7 +289,7 @@
 **Payload**:
 ```json
 {
-  "obra_social_id": 5
+  "obra_social_rnos": "DEMO-001"
 }
 ```
 **Success response** (`200 OK`):
@@ -292,6 +314,8 @@
   "retryable": false
 }
 ```
+- El backend vuelve a buscar el RNOS en la `API de obras sociales`, actualiza la `Obra social` local con el % vigente y da de alta la solicitud (`POST /solicitudes`).
+- Errores adicionales: `404 OBRA_SOCIAL_NO_ENCONTRADA` (el RNOS no está en la API), `502 OBRAS_SOCIALES_API_UNAVAILABLE`.
 **Timeout**: `5s`
 **ON FAILURE**: No modifica el estado del `Estudio`.
 
@@ -309,7 +333,13 @@
     "autorizacion_id": 15, "solicitud_externa_id": "sol-981", "solicitada_en": "2026-12-01T10:00:00"
   }]
 }
+```
 ---
+### 4. Frontend Paciente -> Backend (Búsqueda de obra social en la API)
+**Endpoint**: `GET /api/v1/obras-sociales/buscar?texto=<2..100 caracteres>` (rol `paciente`, `FORBIDDEN_ROLE` si no)
+**Success response** (`200 OK`):
+`{"ok": true, "data": [{"rnos": "DEMO-001", "nombre": "OSDE", "sigla": "OSDE", "porcentaje_cobertura": "80.00"}]}`
+**Failure response**: `422 TEXTO_BUSQUEDA_INVALIDO`, `502 OBRAS_SOCIALES_API_UNAVAILABLE`.
 
 ## Cleanup Inventory
 
@@ -362,3 +392,4 @@
 | 2026-10-28 | Especificación inicial creada y verificada contra `app/src/core/models/economia.py` y `estudios.py`. | Marcada como `Approved`. |
 | 2026-11-17 | Actualizada con auditoría en `registro_modificaciones` sobre `Estudio` y campos `medio_pago`/`estado`/`cantidad_cuotas` en `Pago`. | Actualizada a v1.1. |
 | 2026-12-03 | Se agrega la bandeja GET /autorizaciones/pendientes que necesita el front | Actualizada a v1.2 |`. En [REGISTRY.md](docs/specs/REGISTRY.md), cambiá la versión del 04 a `1.2`.
+| 2026-12-04| Integración completa con la API de obras sociales: búsqueda por el paciente (Handoff 4), selección por RNOS (Handoff 2) y resolución informada a la API mediante las URLs de simulación (STEP 1.5) | Actualizada a v1.3 |

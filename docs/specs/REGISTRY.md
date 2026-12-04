@@ -13,7 +13,7 @@
 | 01 | Dar de alta un paciente | 1.1 | Approved | [escenario-01-dar-de-alta-un-paciente.md](./escenario-01-dar-de-alta-un-paciente.md) |
 | 02 | Dar de alta un estudio | 1.1 | Approved | [escenario-02-dar-de-alta-un-estudio.md](./escenario-02-dar-de-alta-un-estudio.md) |
 | 03 | Emitir un presupuesto | 1.3 | Approved | [escenario-03-emitir-un-presupuesto.md](./escenario-03-emitir-un-presupuesto.md) |
-| 04 | Autorizar un estudio por obra social | 1.1 | Approved | [escenario-04-autorizar-un-estudio-por-obra-social.md](./escenario-04-autorizar-un-estudio-por-obra-social.md) |
+| 04 | Autorizar un estudio por obra social | 1.3 | Approved | [escenario-04-autorizar-un-estudio-por-obra-social.md](./escenario-04-autorizar-un-estudio-por-obra-social.md) |
 | 05 | Reautorizar un estudio rechazado | 1.1 | Approved | [escenario-05-reautorizar-un-estudio-rechazado.md](./escenario-05-reautorizar-un-estudio-rechazado.md) |
 | 06 | Pagar un estudio particular *(alta del plan de cuotas; MP delegado al 38 — ADR-005)* | 2.1 | Approved | [escenario-06-pagar-un-estudio-particular.md](./escenario-06-pagar-un-estudio-particular.md) |
 | 07 | Solicitar un turno de extracción | 1.1 | Approved | [escenario-07-solicitar-un-turno-de-extraccion.md](./escenario-07-solicitar-un-turno-de-extraccion.md) |
