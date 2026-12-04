@@ -129,7 +129,7 @@
 **Output on SUCCESS**: `Demanda` y `Autorizacion` (`PENDIENTE`) persistidas; `Estudio` en `Pendiente de autorización` -> fin de la Parte 1 (espera al `Administrativo`).
 **Output on FAILURE**:
   - `FAILURE(transient_external_error)`: API caída o timeout -> `GO TO ABORT_CLEANUP_PARTE_1` -> `502` (`code: "OBRAS_SOCIALES_API_UNAVAILABLE"`, `retryable: true`).
-  - `CONCILIACIÓN (409 de la API)`: la API responde `409` porque ya hay una demanda sin resolver en esa solicitud. Como solo este sistema presenta demandas sobre su solicitud, y localmente el `Estudio` sigue `Rechazado` (no hay ciclo de demanda abierto), esa demanda pendiente es de un intento anterior nuestro que llegó a la API pero falló al guardarse. **Se toma como presentada y se sigue con los puntos 2–6** (persistencia local con el PDF nuevo). Se loguea `WARNING [autorizacion_service] STEP 2.5 conciliacion demanda ya presente en API solicitud=<sid>`. Ver D1.
+  - `CONCILIACIÓN (409 de la API)`: la API responde `409` (`{"error": {"codigo": "ESTADO_INVALIDO", "mensaje": "Ya hay una demanda en curso para esta solicitud", "detalle": {"estado_actual": "demanda_en_curso"}}}`, verificado 2026-12-04). Se confirma con `consultar_solicitud` que `estado == "demanda_en_curso"`. Como solo este sistema presenta demandas sobre su solicitud, y localmente el `Estudio` sigue `Rechazado`, esa demanda es de un intento anterior nuestro que falló al guardarse. **Se toma como presentada y se sigue con los puntos 2–6.** Si el `estado_actual` es otro (por ejemplo, `autorizada`), es un conflicto real -> `ABORT_CLEANUP_PARTE_1` -> `409` (`code: "RESULTADO_DISTINTO_EN_OBRA_SOCIAL"`). Se loguea `WARNING [autorizacion_service] STEP 2.5 conciliacion demanda ya presente en API solicitud=<sid>`. Ver D1.
   - `FAILURE(validation_error)`: la API rechaza el archivo (`ClienteValidacionError`) -> `GO TO ABORT_CLEANUP_PARTE_1` -> `400` (`code: "PDF_DEMANDA_INVALIDO"`).
   - `FAILURE(db_error)`: falla el commit -> `GO TO ABORT_CLEANUP_PARTE_1` -> `500` (`code: "ERROR_BASE_DATOS"`, `retryable: true`).
 
@@ -165,7 +165,7 @@
 ### STEP 4: Resolución de la `Demanda` en la `API de obras sociales`
 **Actor**: `service` (`obra_social_service.resolver_solicitud`) -> `clients` (`ObraSocialClient`)
 **Action**: es el STEP 1.5 del 04, aplicado a la demanda (`.ai/APIs/API_Obra_Social.md` pág. 15):
-1. `consultar_solicitud(solicitud_externa_id)`. Si la demanda sigue sin resolver, se llama a la URL de simulación **de la demanda**: `simular_autorizacion(url_autorizar, porcentaje)` o `simular_rechazo(url_rechazar, motivo_rechazo)`.
+1. `consultar_solicitud(solicitud_externa_id)`. Si `estado == "demanda_en_curso"` (estado de la API mientras la demanda no está resuelta, verificado 2026-12-04), se llama a las mismas `urls_simulacion` de la solicitud: `simular_autorizacion(url_autorizar, porcentaje)` o `simular_rechazo(url_rechazar, motivo_rechazo)`. En una demanda, `porcentaje` va **siempre** en el body (pág. 15): se usa el `porcentaje_cobertura` del payload si vino, y si no, el de la `Obra social` local. *Cambio en el código:* `obra_social_service.resolver_solicitud` hoy solo simula con `estado == "pendiente"` y llama a `simular_autorizacion(url)` sin porcentaje. Hay que hacer que acepte también `"demanda_en_curso"` y que pase el `porcentaje`.
 2. Vuelve a consultar. El estado que confirma la API tiene que coincidir con el `resultado` pedido. Si ya estaba resuelto igual (reintento), se sigue sin volver a simular.
 3. Si se autorizó, el `porcentaje_cobertura` que confirma la API (puede ser distinto del de la obra social por defecto, pág. 15) se usa en el STEP 5. Si no viene, se usa el de la `Obra social` local.
 **Timeout**: `5s`
@@ -311,9 +311,11 @@ Es el **mismo endpoint y contrato** que el Handoff 1 del Escenario 04. Diferenci
   "resultado": "autorizada",
   "motivo_rechazo": null,
   "codigo_cupon": null,
-  "demanda_id": 9
+  "demanda_id": 9,
+  "porcentaje_cobertura": "70.00"
 }
 ```
+- `porcentaje_cobertura`: **opcional**, solo para reautorizaciones con `resultado == "autorizada"` (de 0 a 100). Es el porcentaje que fija la obra social ante la demanda y puede ser distinto del que tiene por defecto (pág. 15). Si no viene, se usa `obra_social.porcentaje_cobertura`. Fuera de rango: `422 DATOS_AUTORIZACION_INVALIDOS`.
 - `demanda_id`: **opcional**. El servidor toma la `Autorizacion` pendiente; si viene, tiene que coincidir (`422` si no).
 - `motivo_rechazo`: obligatorio si `resultado == "rechazada"` (de 3 a 500 caracteres).
 - `solicitud_externa_id`: no se envía; lo gestiona el sistema.
@@ -394,6 +396,7 @@ Es el **mismo endpoint y contrato** que el Handoff 1 del Escenario 04. Diferenci
 | RC-5 | La v1.1 guardaba en disco con `os.remove`; el proyecto usa `almacenamiento_service` (local o Supabase). | Medium | STEP 2, Cleanup | Se usa `guardar_bytes` / `eliminar_archivo` / `leer_bytes`. |
 | RC-6 | El servicio real es `autorizacion_service` / `obra_social_service`, no `economia_service`. | Low | Actors | Nombres corregidos. |
 | RC-7 | El endpoint `/obra-social` del 04 devuelve `FORBIDDEN_NOT_OWNER` también para el rol equivocado (`web/api/autorizaciones.py`). | Low | — (Escenario 04) | Corregido el 2026-12-04: el router devuelve `FORBIDDEN_ROLE` y hay un test. |
+| RC-8 | La API tiene un estado `demanda_en_curso` que **no figura** en `.ai/APIs/API_Obra_Social.md`. `obra_social_service.resolver_solicitud` solo simula con `"pendiente"` y no manda `porcentaje`. | High | STEP 2.5, STEP 4 | Spec actualizada; hay que adaptar `resolver_solicitud` al implementar. |
 
 ---
 
@@ -417,6 +420,7 @@ Es el **mismo endpoint y contrato** que el Handoff 1 del Escenario 04. Diferenci
 | **TC-14: Resultado distinto en la API** | La API tiene la demanda rechazada y el `Administrativo` manda `autorizada`. | `409 RESULTADO_DISTINTO_EN_OBRA_SOCIAL`; sin cambios. |
 | **TC-15: `demanda_id` que no coincide** | `POST /autorizaciones` con un `demanda_id` distinto del de la autorización pendiente. | `422 DATOS_AUTORIZACION_INVALIDOS`. |
 | **TC-16: Descarga del PDF** | `GET /demandas/{id}/pdf` por un administrativo, por el titular, por otro paciente y con un `demanda_id` de otro estudio. | `200` (`application/pdf`, `attachment`), `200`, `403 FORBIDDEN_NOT_OWNER` y `404 DEMANDA_NO_ENCONTRADA`. |
+| **TC-18: Porcentaje fijado ante la demanda** | Solicitud en `demanda_en_curso`; `{"resultado": "autorizada", "porcentaje_cobertura": "70.00"}` (la obra social tiene 80 % por defecto). | Se llama a `simular_autorizacion(url, 70)`; `Pago.cobertura_obra_social_usd` se calcula con el % que confirma la API. |
 | **TC-17: Reautorización con cupón** | `{"resultado": "autorizada", "codigo_cupon": "CUPON20"}` vigente. | El `Pago` registra la cobertura y el `descuento_cupon_usd`; el cupón queda usado. |
 
 ---
@@ -426,7 +430,7 @@ Es el **mismo endpoint y contrato** que el Handoff 1 del Escenario 04. Diferenci
 | # | Assumption | Where verified | Risk if wrong |
 |---|---|---|---|
 | A1 | El modelo soporta varios ciclos de demanda: cada uno suma una fila en `demandas` y otra en `autorizaciones` sobre la misma `solicitud_externa_id`. | `economia.py`; `.ai/APIs/API_Obra_Social.md` pág. 15 (*"Luego se puede cargar otra demanda"*). | Bajo. |
-| A2 | Las URLs de simulación para resolver la demanda son las mismas `urls_simulacion` de la solicitud, así que no hace falta guardarlas localmente. | **Parcialmente verificado** (2026-12-04, `GET /solicitudes` y `GET /solicitudes/{id}`): `urls_simulacion` viene **siempre** en el GET y tiene **un solo token por solicitud**, incluso en solicitudes con `demandas_presentadas = 2`. El GET no trae el detalle de cada demanda, solo el contador `demandas_presentadas`. Falta confirmar con un `POST /demanda` real (operación de escritura) dos cosas: (a) que la URL que devuelve sea la misma, y (b) qué `estado` muestra la solicitud mientras la demanda está pendiente. | Medio: `resolver_solicitud` solo simula si `estado == "pendiente"`. Si con una demanda pendiente la API sigue mostrando `rechazada`, el STEP 4 tiene que detectar la demanda sin resolver de otra forma (por ejemplo, `demandas_presentadas` mayor que las resueltas localmente), si no da `409 RESULTADO_DISTINTO_EN_OBRA_SOCIAL` por error. |
+| A2 | Las URLs de simulación para resolver la demanda son las mismas `urls_simulacion` de la solicitud, así que no hace falta guardarlas localmente. | **Verificado** (2026-12-04, `POST /solicitudes/{id}/demanda` de prueba sobre una solicitud rechazada): (a) responde `201` con la solicitud completa y las **mismas** `urls_simulacion` (mismo token); (b) la solicitud pasa a `estado = "demanda_en_curso"`, `resuelta_at = null` y `demandas_presentadas` sube en 1, y mantiene el `motivo_rechazo` anterior; (c) un segundo `POST /demanda` da `409` (`codigo: "ESTADO_INVALIDO"`, `detalle.estado_actual: "demanda_en_curso"`) sin cambiar nada. **No hace falta migración.** | Ninguno. Es obligatorio que `resolver_solicitud` acepte `"demanda_en_curso"` (ver STEP 4). |
 | A3 | Hacer la llamada HTTP (STEP 2.5) con el lock `FOR UPDATE` abierto es aceptable por consistencia con el STEP 1.5 del 04 (timeout de 5 s). | Escenario 04 v1.3. | Bajo: bloquea solo ese estudio. |
 
 ## Decisiones
@@ -435,7 +439,7 @@ Es el **mismo endpoint y contrato** que el Handoff 1 del Escenario 04. Diferenci
 
 ## Open Questions
 
-- **OQ-2** (A2): confirmar con un `POST /solicitudes/{id}/demanda` de prueba qué `estado` muestra la solicitud mientras la demanda está pendiente y si cambia la URL de simulación. El GET ya confirmó que `urls_simulacion` siempre viene en `GET /solicitudes/{id}` (un token por solicitud), así que por ahora **no** hace falta migración.
+- Ninguna. OQ-1 se resolvió con la decisión D1, y OQ-2 se verificó contra la API (A2).
 
 ## Spec vs Reality Audit Log
 
@@ -444,3 +448,4 @@ Es el **mismo endpoint y contrato** que el Handoff 1 del Escenario 04. Diferenci
 | 2026-10-28 | Especificación inicial creada y verificada contra `economia.py` y `estudios.py`. | Marcada como `Approved`. |
 | 2026-11-17 | Transiciones de `Estudio` registradas en `registro_modificaciones` y compatibilidad con los campos de `Pago` de MercadoPago/cuotas. | Actualizada a v1.1. |
 | 2026-12-04 | Alineada con el 04 v1.3 y con la `API de obras sociales`: presentación de la demanda (STEP 2.5) y resolución en la API (STEP 4); PDF de 5 MB como máximo; rama de rechazo; contrato del Handoff 2 igual al del 04 (sin `solicitud_externa_id`, con `motivo_rechazo` y `demanda_id` opcional); `almacenamiento_service`; `pdf_path` fuera de la respuesta; endpoint de descarga (Handoff 3); códigos `FORBIDDEN_ROLE` / `FORBIDDEN_NOT_OWNER`; nombres de servicios reales. | Actualizada a v2.0. |
+| 2026-12-04 | Prueba real contra la API: estado `demanda_en_curso`, URLs de simulación iguales, `409 ESTADO_INVALIDO` al segundo envío. Se resuelven A2/OQ-2, la conciliación D1 se confirma con GET y se agrega `porcentaje_cobertura` opcional en el Handoff 2. | v2.0 (ajustes) |
