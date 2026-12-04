@@ -47,15 +47,30 @@ def _pagos_de(session, estudio_id: int) -> list[Pago]:
 
 @pytest.fixture(autouse=True)
 def mocks(app, monkeypatch):
-    monkeypatch.setattr("src.core.services.economia_service.time.sleep", lambda _s: None)
+    monkeypatch.setattr("src.core.services.autorizacion_service.time.sleep", lambda _s: None)
     email = MagicMock(spec=EmailClient)
     cupones = MagicMock(spec=CuponesClient)
     cupones.listar_cupones.return_value = {"items": [{"codigo_cupon": "CUPON20"}], "total": 1}
     cupones.canjear_cupon.return_value = True
+
+    # API de obras sociales simulada: guarda el estado de la solicitud entre llamadas.
+    solicitud = {"estado": "pendiente", "porcentaje": 80}
     obra_social = MagicMock(spec=ObraSocialClient)
-    obra_social.listar_obras_sociales.return_value = {"datos": [], "total": 0}
+    obra_social.listar_obras_sociales.return_value = {"datos": [
+        {"id": "uuid-osde", "rnos_codigo": "115404", "nombre": "OSDE", "sigla": "OSDE", "porcentaje_cobertura": 80},
+    ], "total": 1}
+    obra_social.crear_solicitud.return_value = {"id": "sol-nueva"}
+    obra_social.consultar_solicitud.side_effect = lambda _id: {
+        "id": _id,
+        "estado": solicitud["estado"],
+        "porcentaje_cobertura": solicitud["porcentaje"] if solicitud["estado"] == "autorizada" else None,
+        "urls_simulacion": {"autorizar": "https://api/simulacion/tok/autorizar",
+                            "rechazar": "https://api/simulacion/tok/rechazar"},
+    }
+    obra_social.simular_autorizacion.side_effect = lambda *_a, **_k: solicitud.update(estado="autorizada") or {}
+    obra_social.simular_rechazo.side_effect = lambda *_a, **_k: solicitud.update(estado="rechazada") or {}
     app.config.update(EMAIL_CLIENT=email, CUPONES_CLIENT=cupones, OBRA_SOCIAL_CLIENT=obra_social)
-    return {"email": email, "cupones": cupones}
+    return {"email": email, "cupones": cupones, "obra_social": obra_social, "solicitud": solicitud}
 
 
 @pytest.fixture
@@ -104,10 +119,10 @@ def datos(session):
             "pendiente": pendiente, "ya_autorizado": ya_autorizado, "particular": particular}
 
 
-def test_tc01_obra_social_autoriza(app, client, session, datos):
+def test_tc01_obra_social_autoriza(app, client, session, datos, mocks):
     est = datos["pendiente"]
     resp = client.post(_url(est.id), headers=_auth(app, datos["u_admin"]),
-                       json={"resultado": "autorizada", "solicitud_externa_id": "OS-2026-00981"})
+                       json={"resultado": "autorizada"})
 
     assert resp.status_code == 200
     body = resp.get_json()["data"]
@@ -120,7 +135,8 @@ def test_tc01_obra_social_autoriza(app, client, session, datos):
     aut = session.scalars(select(Autorizacion).where(Autorizacion.estudio_id == est.id)).one()
     assert aut.resultado == ResultadoAutorizacion.AUTORIZADA
     assert aut.registrada_por_id == datos["u_admin"].id
-    assert aut.solicitud_externa_id == "OS-2026-00981"
+    assert aut.solicitud_externa_id == "sol-1"
+    mocks["obra_social"].simular_autorizacion.assert_called_once()
     [pago] = _pagos_de(session, est.id)
     assert (pago.tipo, pago.medio_pago, pago.estado) == (
         TipoPago.OBRA_SOCIAL, MedioPago.OBRA_SOCIAL, EstadoPago.PAGADO)
@@ -133,7 +149,7 @@ def test_tc01_obra_social_autoriza(app, client, session, datos):
 def test_tc02_obra_social_rechaza(app, client, session, datos):
     est = datos["pendiente"]
     resp = client.post(_url(est.id), headers=_auth(app, datos["u_admin"]),
-                       json={"resultado": "rechazada"})
+                       json={"resultado": "rechazada", "motivo_rechazo": "No cubre la prestación"})
 
     assert resp.status_code == 200
     assert resp.get_json()["data"]["pago"] is None
@@ -163,7 +179,7 @@ def test_tc03_cupon_acumulable(app, client, session, datos, mocks):
 def test_tc04_paciente_selecciona_obra_social(app, client, session, datos):
     est = datos["particular"]
     resp = client.post(f"/api/v1/estudios/{est.id}/obra-social",
-                       headers=_auth(app, datos["u_pac"]), json={"obra_social_id": datos["os"].id})
+                       headers=_auth(app, datos["u_pac"]), json={"obra_social_rnos": "115404"})
 
     assert resp.status_code == 200
     assert resp.get_json()["data"]["resultado_autorizacion"] == "pendiente"
@@ -173,6 +189,7 @@ def test_tc04_paciente_selecciona_obra_social(app, client, session, datos):
     assert est_db.obra_social_id == datos["os"].id
     aut = session.scalars(select(Autorizacion).where(Autorizacion.estudio_id == est.id)).one()
     assert aut.resultado == ResultadoAutorizacion.PENDIENTE
+    assert aut.solicitud_externa_id == "sol-nueva"
 
 
 def test_tc05_estado_invalido_no_duplica_pago(app, client, session, datos):
@@ -237,3 +254,74 @@ def test_bandeja_filtra_por_dni(app, client, datos):
 
     resp = client.get("/api/v1/autorizaciones/pendientes?dni=99999", headers=headers)
     assert resp.get_json()["data"] == []
+
+def test_tc07_buscar_obras_sociales(app, client, datos):
+    resp = client.get("/api/v1/obras-sociales/buscar?texto=osde", headers=_auth(app, datos["u_pac"]))
+    assert resp.status_code == 200
+    assert resp.get_json()["data"] == [
+        {"rnos": "115404", "nombre": "OSDE", "sigla": "OSDE", "porcentaje_cobertura": "80.00"}]
+
+
+def test_tc08_buscar_texto_corto_422(app, client, datos):
+    resp = client.get("/api/v1/obras-sociales/buscar?texto=o", headers=_auth(app, datos["u_pac"]))
+    assert resp.status_code == 422
+    assert resp.get_json()["code"] == "TEXTO_BUSQUEDA_INVALIDO"
+
+
+def test_tc09_buscar_api_caida_502(app, client, datos, mocks):
+    mocks["obra_social"].listar_obras_sociales.side_effect = OSError("timeout")
+    resp = client.get("/api/v1/obras-sociales/buscar?texto=osde", headers=_auth(app, datos["u_pac"]))
+    assert resp.status_code == 502
+    assert resp.get_json()["code"] == "OBRAS_SOCIALES_API_UNAVAILABLE"
+
+
+def test_tc10_rnos_inexistente_no_cambia_estado(app, client, session, datos):
+    est = datos["particular"]
+    resp = client.post(f"/api/v1/estudios/{est.id}/obra-social",
+                       headers=_auth(app, datos["u_pac"]), json={"obra_social_rnos": "NO-EXISTE"})
+    assert resp.status_code == 404
+    assert resp.get_json()["code"] == "OBRA_SOCIAL_NO_ENCONTRADA"
+    session.expire_all()
+    assert session.get(Estudio, est.id).estado == EstadoEstudio.CREADO
+
+
+def test_tc11_rechazo_sin_motivo_422(app, client, datos):
+    resp = client.post(_url(datos["pendiente"].id), headers=_auth(app, datos["u_admin"]),
+                       json={"resultado": "rechazada"})
+    assert resp.status_code == 422
+
+
+def test_tc12_api_con_resultado_contrario_409(app, client, session, datos, mocks):
+    mocks["solicitud"]["estado"] = "rechazada"
+    est = datos["pendiente"]
+    resp = client.post(_url(est.id), headers=_auth(app, datos["u_admin"]), json={"resultado": "autorizada"})
+    assert resp.status_code == 409
+    assert resp.get_json()["code"] == "RESULTADO_DISTINTO_EN_OBRA_SOCIAL"
+    mocks["obra_social"].simular_autorizacion.assert_not_called()
+    session.expire_all()
+    assert session.get(Estudio, est.id).estado == EstadoEstudio.PENDIENTE_AUTORIZACION
+
+
+def test_tc12b_ya_autorizada_en_api_no_vuelve_a_simular(app, client, datos, mocks):
+    mocks["solicitud"]["estado"] = "autorizada"
+    resp = client.post(_url(datos["pendiente"].id), headers=_auth(app, datos["u_admin"]),
+                       json={"resultado": "autorizada"})
+    assert resp.status_code == 200
+    mocks["obra_social"].simular_autorizacion.assert_not_called()
+
+
+def test_tc13_api_caida_al_resolver_no_registra(app, client, session, datos, mocks):
+    mocks["obra_social"].consultar_solicitud.side_effect = OSError("timeout")
+    est = datos["pendiente"]
+    resp = client.post(_url(est.id), headers=_auth(app, datos["u_admin"]), json={"resultado": "autorizada"})
+    assert resp.status_code == 502
+    session.expire_all()
+    assert session.get(Estudio, est.id).estado == EstadoEstudio.PENDIENTE_AUTORIZACION
+    assert _pagos_de(session, est.id) == []
+
+
+def test_porcentaje_aprobado_por_api_se_usa_en_el_pago(app, client, datos, mocks):
+    mocks["solicitud"]["porcentaje"] = 60
+    resp = client.post(_url(datos["pendiente"].id), headers=_auth(app, datos["u_admin"]),
+                       json={"resultado": "autorizada"})
+    assert resp.get_json()["data"]["pago"]["cobertura_obra_social_usd"] == "300.00"   # 60% de 500
