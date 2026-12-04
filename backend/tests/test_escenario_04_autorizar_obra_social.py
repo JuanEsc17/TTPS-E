@@ -192,6 +192,17 @@ def test_tc04_paciente_selecciona_obra_social(app, client, session, datos):
     assert aut.solicitud_externa_id == "sol-nueva"
 
 
+@pytest.mark.parametrize("rol_usuario", ["u_admin", "u_med"])
+def test_seleccionar_obra_social_rol_no_paciente_403(app, client, session, datos, rol_usuario):
+    est = datos["particular"]
+    resp = client.post(f"/api/v1/estudios/{est.id}/obra-social",
+                       headers=_auth(app, datos[rol_usuario]), json={"obra_social_rnos": "115404"})
+    assert resp.status_code == 403
+    assert resp.get_json()["code"] == "FORBIDDEN_ROLE"
+    session.expire_all()
+    assert session.get(Estudio, est.id).estado == EstadoEstudio.CREADO
+
+
 def test_tc05_estado_invalido_no_duplica_pago(app, client, session, datos):
     est = datos["ya_autorizado"]
     resp = client.post(_url(est.id), headers=_auth(app, datos["u_admin"]),

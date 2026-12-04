@@ -8,14 +8,13 @@ from src.core.models import Rol
 from src.core.services.autorizacion_service import AutorizacionService
 from src.web.decorators.auth import requiere_sesion
 from src.web.validators.autorizaciones_validator import (
+    validar_buscar_obras_sociales,
     validar_registrar_autorizacion,
     validar_seleccionar_obra_social,
-    validar_buscar_obras_sociales
 )
 from src.web.validators.presupuestos_validator import (
     validar_filtros_pendientes_presupuesto,
 )
-
 
 autorizaciones_bp = Blueprint("autorizaciones", __name__, url_prefix="/api/v1")
 
@@ -45,7 +44,7 @@ def registrar_autorizacion(estudio_id: int) -> tuple[Any, int]:
 
 
 @autorizaciones_bp.post("/estudios/<int:estudio_id>/obra-social")
-@requiere_sesion(roles=[Rol.PACIENTE], codigo_rol_denegado="FORBIDDEN_NOT_OWNER")
+@requiere_sesion(roles=[Rol.PACIENTE], codigo_rol_denegado="FORBIDDEN_ROLE")
 def seleccionar_obra_social(estudio_id: int) -> tuple[Any, int]:
     """El Paciente elige tramitar su estudio por obra social (Subflujo A)."""
     datos = validar_seleccionar_obra_social(request.get_json(silent=True))

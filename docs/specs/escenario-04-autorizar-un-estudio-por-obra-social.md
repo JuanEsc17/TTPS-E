@@ -315,7 +315,7 @@
 }
 ```
 - El backend vuelve a buscar el RNOS en la `API de obras sociales`, actualiza la `Obra social` local con el % vigente y da de alta la solicitud (`POST /solicitudes`).
-- Errores adicionales: `404 OBRA_SOCIAL_NO_ENCONTRADA` (el RNOS no está en la API), `502 OBRAS_SOCIALES_API_UNAVAILABLE`.
+- Errores adicionales: `403 FORBIDDEN_ROLE` (el usuario no es `Paciente`), `403 FORBIDDEN_NOT_OWNER` (es paciente pero no titular del estudio), `404 OBRA_SOCIAL_NO_ENCONTRADA` (el RNOS no está en la API), `502 OBRAS_SOCIALES_API_UNAVAILABLE`.
 **Timeout**: `5s`
 **ON FAILURE**: No modifica el estado del `Estudio`.
 
@@ -330,10 +330,12 @@
     "paciente_nombre": "Martin Gomez", "paciente_dni": "30111333",
     "obra_social": {"id": 5, "nombre": "OSDE", "porcentaje_cobertura": "80.00"},
     "presupuesto_id": 33, "monto_total_usd": "560.00", "cobertura_estimada_usd": "448.00",
-    "autorizacion_id": 15, "solicitud_externa_id": "sol-981", "solicitada_en": "2026-12-01T10:00:00"
+    "autorizacion_id": 15, "solicitud_externa_id": "sol-981", "solicitada_en": "2026-12-01T10:00:00",
+    "demanda_id": null
   }]
 }
 ```
+- `demanda_id`: `null` en una autorización inicial; con valor si es una reautorización por demanda (Escenario 05, PDF descargable en `GET /api/v1/estudios/{id}/demandas/{demanda_id}/pdf`).
 ---
 ### 4. Frontend Paciente -> Backend (Búsqueda de obra social en la API)
 **Endpoint**: `GET /api/v1/obras-sociales/buscar?texto=<2..100 caracteres>` (rol `paciente`, `FORBIDDEN_ROLE` si no)
@@ -391,5 +393,7 @@
 |---|---|---|
 | 2026-10-28 | Especificación inicial creada y verificada contra `app/src/core/models/economia.py` y `estudios.py`. | Marcada como `Approved`. |
 | 2026-11-17 | Actualizada con auditoría en `registro_modificaciones` sobre `Estudio` y campos `medio_pago`/`estado`/`cantidad_cuotas` en `Pago`. | Actualizada a v1.1. |
-| 2026-12-03 | Se agrega la bandeja GET /autorizaciones/pendientes que necesita el front | Actualizada a v1.2 |`. En [REGISTRY.md](docs/specs/REGISTRY.md), cambiá la versión del 04 a `1.2`.
+| 2026-12-03 | Se agrega la bandeja GET /autorizaciones/pendientes que necesita el front | Actualizada a v1.2 |
 | 2026-12-04| Integración completa con la API de obras sociales: búsqueda por el paciente (Handoff 4), selección por RNOS (Handoff 2) y resolución informada a la API mediante las URLs de simulación (STEP 1.5) | Actualizada a v1.3 |
+| 2026-12-04 | La bandeja (Handoff 3) expone `demanda_id` para distinguir reautorizaciones del Escenario 05 v2.0 | Nota en v1.3 (sin cambio de versión) |
+| 2026-12-04 | `POST /obra-social` devolvía `FORBIDDEN_NOT_OWNER` cuando el rol no era `Paciente`; se corrige a `FORBIDDEN_ROLE` en `web/api/autorizaciones.py` (test `test_seleccionar_obra_social_rol_no_paciente_403`) | Nota en v1.3 (sin cambio de versión) |
