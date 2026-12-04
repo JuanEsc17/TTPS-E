@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { iniciarPagoRequest, obtenerResumenPagoRequest, pagarCuotaRequest } from "../api/pagos";
 import { listarMisCuponesRequest } from "../api/cupones";
+import { buscarObrasSocialesRequest, seleccionarObraSocialRequest } from "../api/autorizaciones";
 
 const OPCIONES_CUOTAS_SUGERIDAS = [1, 3, 6, 12];
 const ESTADOS_CONFIRMADOS = ["pagado", "parcial"];
@@ -15,6 +16,9 @@ const MENSAJES_POR_CODIGO = {
     ESTADO_ESTUDIO_INVALIDO: "Este estudio ya no admite pagos.",
     PAGO_YA_REGISTRADO: "Este estudio ya tiene un pago registrado.",
     CUOTA_NO_PAGABLE: "Esta cuota ya no está disponible para pagarse.",
+    OBRAS_SOCIALES_API_UNAVAILABLE: "El padrón de obras sociales no responde. Probá de nuevo en unos minutos.",
+    OBRA_SOCIAL_NO_ENCONTRADA: "Esa obra social ya no figura en el padrón. Buscala de nuevo.",
+    TEXTO_BUSQUEDA_INVALIDO: "Escribí al menos 2 caracteres.",
 };
 
 const ESTADO_CUOTA = {
@@ -23,6 +27,26 @@ const ESTADO_CUOTA = {
     vencida: { texto: "Vencida", clase: "border-red-200 bg-red-50 text-red-700" },
     rechazada: { texto: "Rechazada", clase: "border-red-200 bg-red-50 text-red-700" },
     anulada: { texto: "Anulada", clase: "border-slate-200 bg-slate-50 text-slate-500" },
+};
+
+// Escenario 04: qué ve el paciente según la etapa del trámite con su obra social
+const TRAMITE_OBRA_SOCIAL = {
+    "Pendiente de autorizacion": {
+        tono: "amber",
+        titulo: "Esperando la autorización de tu obra social",
+        texto: "Ya enviamos la solicitud. Te vamos a avisar por la app y por correo cuando la obra social responda.",
+    },
+    Autorizado: {
+        tono: "emerald",
+        titulo: "Tu obra social autorizó el estudio",
+        texto: "No tenés que pagar nada más. Ya podés sacar el turno de extracción.",
+        conTurno: true,
+    },
+    Rechazado: {
+        tono: "amber",
+        titulo: "Tu obra social rechazó el estudio",
+        texto: "Podés presentar una demanda y cargar la decisión judicial favorable (PDF) para pedir la reautorización.",
+    },
 };
 
 const BOTON_PRIMARIO =
@@ -141,6 +165,12 @@ export default function PagarEstudioPage({ sesion }) {
     const [pagandoCuotaId, setPagandoCuotaId] = useState(null);
     const [errorCuota, setErrorCuota] = useState("");
     const tituloPlanRef = useRef(null);
+    const [modalidad, setModalidad] = useState("particular");   // "particular" | "obra_social"
+    const [textoOs, setTextoOs] = useState("");
+    const [busquedaOs, setBusquedaOs] = useState({ texto: "", estado: "inicial", resultados: [], mensaje: "" });
+    const [obraSocialElegida, setObraSocialElegida] = useState(null);
+    const [enviandoOs, setEnviandoOs] = useState(false);
+    const [errorOs, setErrorOs] = useState("");
 
     useEffect(() => {
         if (!token || !esPaciente) return;
@@ -170,6 +200,35 @@ export default function PagarEstudioPage({ sesion }) {
             .catch(() => {});   // es solo un atajo: si falla, el input manual sigue funcionando
         return () => controller.abort();
     }, [token, esPaciente]);
+
+    // Búsqueda en la API de obras sociales: espera 300 ms sin tipear y cancela la búsqueda anterior
+    useEffect(() => {
+        const texto = textoOs.trim();
+        if (!token || !esPaciente || obraSocialElegida || texto.length < 2) return;
+        const controller = new AbortController();
+        const timer = setTimeout(() => {
+            setBusquedaOs({ texto, estado: "buscando", resultados: [], mensaje: "" });
+            buscarObrasSocialesRequest(token, texto, controller.signal)
+                .then((lista) => {
+                    if (controller.signal.aborted) return;
+                    setBusquedaOs({ texto, estado: "ok", resultados: Array.isArray(lista) ? lista : [], mensaje: "" });
+                })
+                .catch((err) => {
+                    if (err?.name === "AbortError" || controller.signal.aborted) return;
+                    setBusquedaOs({
+                        texto,
+                        estado: "error",
+                        resultados: [],
+                        mensaje: MENSAJES_POR_CODIGO[err.code] || err.message || "No se pudo buscar.",
+                    });
+                });
+        }, 300);
+        return () => {
+            clearTimeout(timer);
+            controller.abort();
+        };
+    }, [token, esPaciente, textoOs, obraSocialElegida]);
+
     // Al pasar al resumen del plan, el foco va al título para que el lector de pantalla lo anuncie
     useEffect(() => {
         if (plan) tituloPlanRef.current?.focus();
@@ -189,6 +248,9 @@ export default function PagarEstudioPage({ sesion }) {
     const errorCupon = errorEnvio?.code === "CUPON_INVALIDO_O_VENCIDO" ? errorEnvio.mensaje : "";
     const errorGeneral = errorEnvio && !errorCupon ? errorEnvio.mensaje : "";
     const rutaTurno = `/paciente/estudios/${estudioId}/turno`;
+    const textoOsLimpio = textoOs.trim();
+    // Solo se muestran resultados que correspondan a lo que está tipeado ahora
+    const busquedaVigente = busquedaOs.texto === textoOsLimpio ? busquedaOs : null;
 
     async function handleSubmit(e) {
         e.preventDefault();
@@ -231,6 +293,30 @@ export default function PagarEstudioPage({ sesion }) {
             if (err.code === "CUOTA_NO_PAGABLE") setRecargaId((id) => id + 1);
         } finally {
             setPagandoCuotaId(null);
+        }
+    }
+
+    async function handleSolicitarObraSocial(e) {
+        e.preventDefault();
+        if (enviandoOs) return;
+        if (!obraSocialElegida) {
+            setErrorOs("Buscá y elegí tu obra social.");
+            return;
+        }
+        setEnviandoOs(true);
+        setErrorOs("");
+        try {
+            await seleccionarObraSocialRequest({ token, estudioId, obraSocialRnos: obraSocialElegida.rnos });
+            setModalidad("particular");
+            setRecargaId((id) => id + 1);   // el resumen vuelve en "Pendiente de autorizacion"
+        } catch (err) {
+            setErrorOs(MENSAJES_POR_CODIGO[err.code] || err.message || "No se pudo solicitar la autorización.");
+            if (err.code === "OBRA_SOCIAL_NO_ENCONTRADA") setObraSocialElegida(null);
+            if (err.code === "PAGO_YA_REGISTRADO" || err.code === "ESTADO_ESTUDIO_INVALIDO") {
+                setRecargaId((id) => id + 1);
+            }
+        } finally {
+            setEnviandoOs(false);
         }
     }
 
@@ -310,6 +396,19 @@ export default function PagarEstudioPage({ sesion }) {
             );
         }
 
+        const tramite = TRAMITE_OBRA_SOCIAL[resumen.estado_estudio];
+        if (tramite) {
+            return (
+                <Tarjeta tono={tramite.tono}>
+                    <h2 className="text-base font-semibold text-slate-900">{tramite.titulo}</h2>
+                    <p className="mt-1 text-sm text-slate-600">{tramite.texto}</p>
+                    {tramite.conTurno && (
+                        <Link to={rutaTurno} className={`${BOTON_PRIMARIO} mt-4`}>Sacar turno de extracción</Link>
+                    )}
+                </Tarjeta>
+            );
+        }
+
         if (pagoVigente && ESTADOS_CONFIRMADOS.includes(pagoVigente.estado)) {
             const esParcial = pagoVigente.estado === "parcial";
             return (
@@ -354,7 +453,129 @@ export default function PagarEstudioPage({ sesion }) {
                         Tenés un pago iniciado que no se completó. Si continuás, se reemplaza por el nuevo.
                     </p>
                 )}
+        
+                <fieldset className="mt-5">
+                    <legend className="mb-2 text-xs font-medium text-slate-700">¿Cómo vas a financiar el estudio?</legend>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {[
+                            { valor: "particular", titulo: "Particular", detalle: "Pagás con MercadoPago, en 1 pago o en cuotas." },
+                            { valor: "obra_social", titulo: "Con mi obra social", detalle: "Pedimos la autorización a tu obra social." },
+                        ].map((op) => {
+                            const elegida = modalidad === op.valor;
+                            return (
+                                <label
+                                    key={op.valor}
+                                    className={`flex cursor-pointer flex-col rounded-xl border px-3 py-2.5 text-sm transition focus-within:ring-2 focus-within:ring-[#0B4F8A]/30 ${
+                                        elegida ? "border-[#0B4F8A] bg-[#EAF2FA]" : "border-slate-300/80 bg-white hover:bg-slate-50"
+                                    }`}
+                                >
+                                    <span className="flex items-center gap-2">
+                                        <input
+                                            type="radio"
+                                            name="modalidad-financiacion"
+                                            value={op.valor}
+                                            checked={elegida}
+                                            onChange={() => { setModalidad(op.valor); setErrorOs(""); }}
+                                            className="accent-[#0B4F8A]"
+                                        />
+                                        <span className="font-medium text-slate-900">{op.titulo}</span>
+                                    </span>
+                                    <span className="mt-0.5 pl-5 text-[11px] text-slate-500">{op.detalle}</span>
+                                </label>
+                            );
+                        })}
+                    </div>
+                </fieldset>
 
+                {modalidad === "obra_social" ? (
+                    <form onSubmit={handleSolicitarObraSocial} noValidate className="mt-5 space-y-4">
+                        {errorOs && (
+                            <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700">
+                                {errorOs}
+                            </div>
+                        )}
+                        <div>
+                            <label htmlFor="pago-obra-social" className="mb-1.5 block text-xs font-medium text-slate-700">
+                                Obra social
+                            </label>
+                            {obraSocialElegida ? (
+                                <div className="flex items-center justify-between gap-3 rounded-xl border border-[#0B4F8A]/30 bg-[#0B4F8A]/5 px-3.5 py-2.5 text-xs text-slate-800">
+                                    <span>
+                                        <strong>{obraSocialElegida.nombre}</strong>
+                                        {obraSocialElegida.sigla && obraSocialElegida.sigla !== obraSocialElegida.nombre
+                                            ? ` (${obraSocialElegida.sigla})`
+                                            : ""}
+                                        {` · cubre ${obraSocialElegida.porcentaje_cobertura}%`}
+                                    </span>
+                                    <button
+                                        type="button"
+                                        onClick={() => { setObraSocialElegida(null); setErrorOs(""); }}
+                                        className="font-medium text-[#0B4F8A] hover:underline"
+                                    >
+                                        Cambiar
+                                    </button>
+                                </div>
+                            ) : (
+                                <>
+                                    <input
+                                        id="pago-obra-social"
+                                        type="search"
+                                        autoComplete="off"
+                                        maxLength={100}
+                                        value={textoOs}
+                                        onChange={(e) => { setTextoOs(e.target.value); setErrorOs(""); }}
+                                        placeholder="Escribí el nombre, la sigla o el código RNOS"
+                                        className={`${INPUT_BASE} border-slate-300/80 focus:border-[#0B4F8A] focus:ring-[#0B4F8A]/15`}
+                                    />
+                                    {textoOsLimpio.length >= 2 && (
+                                        busquedaVigente?.estado === "error" ? (
+                                            <p role="alert" className="mt-1 text-[11px] font-medium text-red-600">
+                                                {busquedaVigente.mensaje}
+                                            </p>
+                                        ) : !busquedaVigente || busquedaVigente.estado === "buscando" ? (
+                                            <p role="status" className="mt-1 text-[11px] text-slate-500">Buscando…</p>
+                                        ) : busquedaVigente.resultados.length === 0 ? (
+                                            <p className="mt-1 text-[11px] text-slate-500">
+                                                No encontramos obras sociales con “{textoOsLimpio}”.
+                                            </p>
+                                        ) : (
+                                            <ul className="mt-1 max-h-56 overflow-auto rounded-xl border border-slate-200 bg-white">
+                                                {busquedaVigente.resultados.map((os) => (
+                                                    <li key={os.rnos}>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => { setObraSocialElegida(os); setErrorOs(""); }}
+                                                            className="w-full px-3 py-2 text-left text-xs text-slate-800 hover:bg-slate-50"
+                                                        >
+                                                            <strong>{os.nombre}</strong>
+                                                            {os.sigla && os.sigla !== os.nombre ? ` (${os.sigla})` : ""}
+                                                            <span className="text-slate-500">
+                                                                {` · RNOS ${os.rnos} · cubre ${os.porcentaje_cobertura}%`}
+                                                            </span>
+                                                        </button>
+                                                    </li>
+                                                ))}
+                                            </ul>
+                                        )
+                                    )}
+                                </>
+                            )}
+                            <p className="mt-1 text-[11px] text-slate-500">
+                                El estudio queda pendiente hasta que tu obra social responda. Te avisamos por la app y por correo.
+                            </p>
+                        </div>
+                        {pagoVigente?.estado === "pendiente" && (
+                            <p className="text-[11px] text-amber-800">
+                                Se va a cancelar el pago particular que dejaste iniciado.
+                            </p>
+                        )}
+                        <button type="submit" disabled={enviandoOs || !obraSocialElegida} className={BOTON_PRIMARIO}>
+                            {enviandoOs ? "Enviando solicitud…" : "Solicitar autorización"}
+                        </button>
+                        <p role="status" className="sr-only">{enviandoOs ? "Enviando solicitud a la obra social" : ""}</p>
+                    </form>
+                ) : (
+        
                 <form onSubmit={handleSubmit} noValidate className="mt-5 space-y-5">
                     {errorGeneral && (
                         <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700">
@@ -446,6 +667,7 @@ export default function PagarEstudioPage({ sesion }) {
                     </button>
                     <p role="status" className="sr-only">{enviando ? "Preparando pago en MercadoPago" : ""}</p>
                 </form>
+                )}
             </Tarjeta>
         );
     }

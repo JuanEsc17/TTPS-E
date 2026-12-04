@@ -23,6 +23,7 @@ import RegistroMuestraAdminPage from "./pages/RegistroMuestraAdminPage";
 import RemuestreoAdminPage from "./pages/RemuestreoAdminPage";
 import SampleSetsAdminPage from "./pages/SampleSetsAdminPage";
 import PresupuestosAdminPage from "./pages/PresupuestosAdminPage";
+import AutorizacionesAdminPage from "./pages/AutorizacionesAdminPage";
 import EstudiosResultadosPage from "./pages/EstudiosResultadosPage";
 import ResultadoEstudioPage from "./pages/ResultadoEstudioPage";
 import AltaGerenteMedicoPage from "./pages/AltaGerenteMedicoPage";
@@ -176,6 +177,10 @@ export default function App() {
           <Route
             path="/administracion/presupuestos"
             element={<PresupuestosAdminPage sesion={sesion} />}
+          />
+          <Route
+            path="/administracion/autorizaciones"
+            element={<AutorizacionesAdminPage sesion={sesion} />}
           />
         </Route>
 
