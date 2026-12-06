@@ -12,12 +12,15 @@ from src.clients import OptimizacionClient
 from src.clients.exceptions import ClienteError
 from src.core.models import (
     CentroExtraccion,
+    EntidadAuditable,
     EstadoEstudio,
     Muestra,
     OrdenDelDia,
+    TipoAccionAuditoria,
 )
 from src.core.models.reglas import LAB_CENTRAL_COORDS
 from src.core.repos.logistica_repo import LogisticaRepo
+from src.core.services import auditoria_service
 from src.core.services.excepciones import (
     ErrorConflicto,
     ErrorDatosInvalidos,
@@ -316,7 +319,23 @@ class LogisticaService:
             )
             estudios_ids: list[int] = []
             for muestra in muestras:
+                estado_anterior = muestra.estudio.estado
                 muestra.estudio.estado = EstadoEstudio.EN_CAMINO_LAB_CENTRAL
+                auditoria_service.registrar_modificacion(
+                    entidad_tipo=EntidadAuditable.ESTUDIO,
+                    entidad_id=muestra.estudio.id,
+                    accion=TipoAccionAuditoria.CAMBIO_ESTADO,
+                    usuario_id=usuario_actual_id,
+                    origen="usuario",
+                    motivo=f"Recogida de muestra #{muestra.id} por transportista (Orden #{orden.id})",
+                    cambios={
+                        "estado": {
+                            "anterior": estado_anterior.value,
+                            "nuevo": EstadoEstudio.EN_CAMINO_LAB_CENTRAL.value,
+                        },
+                        "muestra_id": {"anterior": muestra.id, "nuevo": muestra.id},
+                    },
+                )
                 estudios_ids.append(muestra.estudio.id)
 
             LogisticaRepo.guardar_cambios()
@@ -394,7 +413,22 @@ class LogisticaService:
                     muestra.llegada_lab_central = marca_tiempo
                     if muestra.id in mapa_ml:
                         muestra.mililitros = mapa_ml[muestra.id]
+                    estado_anterior = muestra.estudio.estado
                     muestra.estudio.estado = EstadoEstudio.EN_LAB_CENTRAL
+                    auditoria_service.registrar_modificacion(
+                        entidad_tipo=EntidadAuditable.ESTUDIO,
+                        entidad_id=muestra.estudio.id,
+                        accion=TipoAccionAuditoria.CAMBIO_ESTADO,
+                        usuario_id=usuario_actual_id,
+                        origen="usuario",
+                        motivo=f"Llegada de muestra #{muestra.id} al laboratorio central (Orden #{orden.id})",
+                        cambios={
+                            "estado": {
+                                "anterior": estado_anterior.value,
+                                "nuevo": EstadoEstudio.EN_LAB_CENTRAL.value,
+                            }
+                        },
+                    )
                     muestras_recibidas.append(muestra)
                     muestras_ids.append(muestra.id)
                     estudios_ids.append(muestra.estudio.id)

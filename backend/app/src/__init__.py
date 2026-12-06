@@ -12,7 +12,9 @@ load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 load_dotenv()
 
 from .web.api.admin_usuarios import admin_usuarios_bp
+from .web.api.auditoria import auditoria_bp
 from .web.api.auth import auth_bp
+from .web.api.autorizaciones import autorizaciones_bp
 from .web.api.bioinformatica import bioinformatica_bp
 from .web.api.chatbot import chatbot_bp
 from .web.api.cuotas import cuotas_bp
@@ -31,7 +33,6 @@ from .web.api.sample_sets import sample_sets_bp
 from .web.api.snomed import snomed_bp
 from .web.api.webhooks import webhooks_bp
 from .web.handlers.errors import registrar_manejadores_errores
-from .web.api.autorizaciones import autorizaciones_bp
 from .web.api.demandas import demandas_bp
 
 
@@ -111,6 +112,7 @@ def create_app(config: dict | None = None) -> Flask:
     app.register_blueprint(cuotas_bp)
     app.register_blueprint(demandas_bp)
     app.register_blueprint(webhooks_bp)
+    app.register_blueprint(auditoria_bp)
     
 
     @app.cli.command("init-db")

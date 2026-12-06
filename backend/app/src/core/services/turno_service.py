@@ -10,14 +10,17 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from src.clients import ClienteError, EmailClient
 from src.core.models.enums import (
     CanalAviso,
+    EntidadAuditable,
     EstadoEstudio,
     EstadoPago,
     ResultadoAutorizacion,
+    TipoAccionAuditoria,
 )
 from src.core.models.estudios import Estudio
 from src.core.models.reglas import MAX_AUSENCIAS, MAX_MESES_ANTICIPACION_TURNO
 from src.core.models.turnos import CentroExtraccion
 from src.core.repos.turno_repo import TurnoRepo
+from src.core.services import auditoria_service
 from src.core.services.formato_correo import asunto_correo, formatear_correo
 
 # Constantes de agenda segun LEL (Lunes a viernes 9 a 18 cada 15 min, sin feriados)
@@ -375,7 +378,23 @@ class TurnoService:
                 estudio_id=estudio.id,
                 inicio=inicio,
             )
+            estado_anterior = estudio.estado
             estudio.estado = EstadoEstudio.TURNO_SACADO
+            auditoria_service.registrar_modificacion(
+                entidad_tipo=EntidadAuditable.ESTUDIO,
+                entidad_id=estudio.id,
+                accion=TipoAccionAuditoria.CAMBIO_ESTADO,
+                usuario_id=usuario_actual_id if usuario_actual_id is not None else estudio.paciente.usuario_id,
+                origen="usuario",
+                motivo=f"Reserva de turno de extraccion #{turno.id} en {centro.nombre}",
+                cambios={
+                    "estado": {
+                        "anterior": estado_anterior.value,
+                        "nuevo": EstadoEstudio.TURNO_SACADO.value,
+                    },
+                    "turno_id": {"anterior": None, "nuevo": turno.id},
+                },
+            )
 
             # Generar aviso pendiente de envio por mail (recordatorio)
             mensaje_aviso = (
@@ -648,7 +667,23 @@ class TurnoService:
 
         try:
             TurnoRepo.cancelar_turno(turno)
+            estado_anterior = estudio.estado
             estudio.estado = cls._determinar_estado_retorno_estudio(estudio)
+            auditoria_service.registrar_modificacion(
+                entidad_tipo=EntidadAuditable.ESTUDIO,
+                entidad_id=estudio.id,
+                accion=TipoAccionAuditoria.CAMBIO_ESTADO,
+                usuario_id=usuario_actual_id,
+                origen="usuario",
+                motivo=f"Cancelacion de turno de extraccion #{turno.id} por el paciente",
+                cambios={
+                    "estado": {
+                        "anterior": estado_anterior.value,
+                        "nuevo": estudio.estado.value,
+                    },
+                    "turno_cancelado_id": {"anterior": turno.id, "nuevo": None},
+                },
+            )
             TurnoRepo.crear_aviso(
                 usuario_id=turno.paciente.usuario_id,
                 mensaje=(

@@ -37,6 +37,7 @@ import RetornoPagoPage from "./pages/RetornoPagoPage";
 import SeguimientoVusPage from "./pages/SeguimientoVusPage";
 import CarteraCuponesPage from "./pages/CarteraCuponesPage";
 import MisCuponesPage from "./pages/MisCuponesPage";
+import AuditoriaPage from "./pages/AuditoriaPage";
 
 
 const RUTAS_INICIO = [
@@ -183,6 +184,11 @@ export default function App() {
           <Route
             path="/administracion/autorizaciones"
             element={<AutorizacionesAdminPage sesion={sesion} />}
+          />
+          <Route path="/auditoria" element={<AuditoriaPage sesion={sesion} />} />
+          <Route
+            path="/auditoria/:entidadRuta/:entidadId"
+            element={<AuditoriaPage sesion={sesion} />}
           />
         </Route>
 

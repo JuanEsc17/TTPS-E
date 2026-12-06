@@ -1,6 +1,6 @@
 # WORKFLOW: Escenario 42 – Consultar el registro de modificaciones
-**Versión**: 1.0
-**Fecha**: 2026-11-17
+**Versión**: 1.1
+**Fecha**: 2026-12-05
 **Autor**: Workflow Architect & Software Architect
 **Estado**: Approved
 **Implementa**: `.ai/3-Escenarios.md#Escenario-42`
@@ -103,9 +103,10 @@
    - Si es `Paciente`, `Bioinformático` o `Transportista`: deniega con `403 Forbidden`.
    - Si es `Administrativo`, `Gerente médico` o `Admin general`: autoriza consulta general y por entidad (`sample_set`, `paciente`, `estudio`).
    - Si es `Médico`:
-     - Rechaza con `403 Forbidden` consultas sobre `entidad_tipo = 'sample_set'` o listados globales sin filtro de entidad/alcance propio.
-     - Para `entidad_tipo = 'paciente'`: verifica autorización activa en `pacientes_medicos_autorizados` (con respaldo transitorio en `paciente.medico_id == medico.id`).
-     - Para `entidad_tipo = 'estudio'`: verifica `estudio.medico_id == medico.id` o autorización activa sobre `estudio.paciente_id`.
+     - Rechaza con `403 Forbidden` consultas sobre `entidad_tipo = 'sample_set'` (tanto en `/sample-sets/{id}/modificaciones` como en el filtro global `?entidad_tipo=sample_set`).
+     - Para `entidad_tipo = 'paciente'` (con `entidad_id`): verifica autorización activa en `pacientes_medicos_autorizados` (con respaldo transitorio en `paciente.medico_id == medico.id`).
+     - Para `entidad_tipo = 'estudio'` (con `entidad_id`): verifica `estudio.medico_id == medico.id` o autorización activa sobre `estudio.paciente_id`.
+     - En consulta global sin `entidad_id`, restringe los resultados únicamente a los `Paciente` y `Estudio` que el médico tiene autorizados (excluyendo `sample_set`).
 2. Valida que la entidad consultada por ruta específica exista en DB (sino `404 Not Found`).
 **Timeout**: `2s`
 **Input**: `usuario_actual`, parámetros de consulta / ruta.
@@ -128,10 +129,10 @@
 1. Consulta `registro_modificaciones LEFT JOIN usuarios ON usuarios.id = registro_modificaciones.usuario_id` aplicando filtros (`entidad_tipo`, `entidad_id`, `accion`, `usuario_id`, `origen`, `desde`, `hasta`), usando el índice compuesto `(entidad_tipo, entidad_id, fecha DESC)`.
 2. Ordena descendentemente por `fecha DESC, id DESC` y pagina (`page`, `page_size`, máximo `100` filas por página).
 3. Serializa cada entrada incluyendo:
-   - `id`, `entidad_tipo`, `entidad_id`, `accion`, `fecha` (ISO-8601 UTC)
+   - `id`, `entidad_tipo`, `entidad_id`, `accion`, `fecha` (ISO-8601)
    - `responsable`: `{ usuario_id, nombre_completo, rol }` (o `null` cuando `origen != 'usuario'`)
    - `origen`, `motivo`, `ip_origen`
-   - `cambios`: `{ campo: { anterior, nuevo } }`
+   - `cambios`: `{ campo: { anterior, nuevo } }` *(cuando quien consulta tiene rol `ADMINISTRATIVO` o `ADMIN_GENERAL`, toda clave `"historia_clinica"` en `cambios` se enmascara con `"[HISTORIA CLÍNICA ACTUALIZADA]"` para resguardar confidencialidad clínica; `MEDICO` autorizado y `GERENTE_MEDICO` ven el diff completo).*
 4. Retorna `{ items: [...], total: <int>, page: <int>, page_size: <int> }`.
 **Timeout**: `2s`
 **Input**: Filtros validados, paginación.
@@ -177,9 +178,9 @@
 
 ## Reality Checker Findings
 
-- **Existente en código (`app/src/core/models/`)**: Actualmente no existe el archivo `auditoria.py` ni la tabla `registro_modificaciones`, ni existen `AuditoriaService` o `AuditoriaRepo`.
-- **Existente en código (`app/src/core/services/logistica_service.py` y `medico_service.py`)**: Las mutaciones ya implementadas sobre `SampleSet`, `Paciente` y `Estudio` aún no registran historial de auditoría.
-- **Pendiente de implementación**: Crear modelo `RegistroModificacion`, enums `EntidadAuditable` y `TipoAccionAuditoria`, migración Alembic correspondiente, trigger o permisos PostgreSQL append-only y decorar los servicios existentes con `AuditoriaService.registrar_modificacion(...)`.
+- **Existente en código (`app/src/core/models/auditoria.py`, `enums.py`, `auditoria_repo.py`, `auditoria_service.py`)**: Ya se encuentran implementados `RegistroModificacion` (`registro_modificaciones` con `DateTime` naive y JSON/JSONB), `EntidadAuditable`, `TipoAccionAuditoria` y `AuditoriaService.registrar_modificacion(...)`, además de auditoría transversal en varios escenarios (`03`, `04`, `05`, `06`, `10`, `12`, `13`, `14`, `15`, `16`, `17`, `35`, `40`, `41`, `43` y alta de paciente).
+- **Brechas transversales a completar**: Agregar `auditoria_service.registrar_modificacion(...)` en las mutaciones faltantes (`Esc. 02` alta de estudio, `Esc. 07/08` solicitud y cancelación de turno, `Esc. 09` toma de muestra, `Esc. 11` recogida y llegada al laboratorio central, `Esc. 18` actualización de familiares/familiograma y `Esc. 33` ausencias automáticas con `origen='cron_sistema'`).
+- **Pendiente de implementación para consulta**: Completar `AuditoriaRepo.listar_modificaciones(...)`, `AuditoriaService.listar_modificaciones(...)` / por entidad (con enmascaramiento de `historia_clinica` para `ADMINISTRATIVO`/`ADMIN_GENERAL`), validador, blueprint `auditoria_bp`, suite `pytest` y vistas React.
 
 ---
 
@@ -197,13 +198,13 @@
 ## Assumptions
 
 - Las mutaciones de entidades auxiliares puramente operativas fuera del alcance solicitado (por ejemplo, `posiciones_transporte` cada pocos segundos o `avisos` leídos) **no** se registran en `registro_modificaciones` para no saturar la auditoría, limitando esta tabla estrictamente a `sample_set`, `paciente` y `estudio` (y las sub-relaciones que alteran su alcance clínico/logístico como genes, muestras incluidas, médicos autorizados o vínculos familiares).
-- Las fechas se almacenan y retornan en UTC con zona horaria (`DateTime(timezone=True)`).
+- Las fechas en `registro_modificaciones.fecha` se almacenan con `DateTime` (`server_default=func.now()`) consistente con el resto de modelos del proyecto y se retornan en ISO-8601.
 
 ---
 
 ## Open Questions
 
-- Cuando un `Administrativo` o `Admin general` consulta `GET /api/v1/pacientes/{id}/modificaciones`, ¿debe visualizar en `cambios` el diff completo del texto clínico de `historia_clinica` o únicamente una indicación redactada (`"[HISTORIA CLÍNICA ACTUALIZADA]"`) reservando el texto íntegro al `Médico` autorizado y `Gerente médico`? *(A confirmar según criterio de confidencialidad clínica del proyecto).*
+- *(Resuelto v1.1)*: Para `ADMINISTRATIVO` y `ADMIN_GENERAL`, las modificaciones sobre `historia_clinica` muestran una indicación redactada (`"[HISTORIA CLÍNICA ACTUALIZADA]"`) en lugar del texto clínico completo; `MEDICO` autorizado y `GERENTE_MEDICO` visualizan el diff íntegro.
 
 ---
 
@@ -212,3 +213,4 @@
 | Date | Finding | Action taken |
 |---|---|---|
 | 2026-11-17 | Especificación creada para el Requerimiento 6 y ADR-003 (registro inmutable de modificaciones sobre `sample_set`, `paciente` y `estudio`). | Aprobada para guiar la implementación transversal de `AuditoriaService` y endpoints de consulta. |
+| 2026-12-05 | Revisión integral del proyecto (v1.1): infraestructura base de escritura ya existente, brechas en Escenarios 02/07/08/09/11/18/33 y definición de confidencialidad de `historia_clinica` y alcance de `MEDICO` en consulta global. | Spec alineada previo a implementar consulta backend, auditorías faltantes, tests y frontend. |

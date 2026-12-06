@@ -125,8 +125,9 @@ def crear_estudio_completo(
     obra_social_id: int | None,
     es_pompe_urgente: bool,
     genes_con_origen: list[tuple[Gen, OrigenGen]],
+    usuario_actual_id: int | None = None,
 ) -> Estudio:
-    """Crea Estudio en estado Creado, sus EstudioGen y los Avisos correspondientes."""
+    """Crea Estudio en estado Creado, sus EstudioGen, auditoria y Avisos."""
     try:
         estudio = Estudio(
             paciente_id=paciente_id,
@@ -149,6 +150,26 @@ def crear_estudio_completo(
                     origen=origen,
                 )
             )
+
+        auditoria_service.registrar_modificacion(
+            entidad_tipo=EntidadAuditable.ESTUDIO,
+            entidad_id=estudio.id,
+            accion=TipoAccionAuditoria.CREACION,
+            usuario_id=usuario_actual_id,
+            origen="usuario",
+            motivo="Alta de estudio de exoma clinico",
+            cambios={
+                "estado": {"anterior": None, "nuevo": EstadoEstudio.CREADO.value},
+                "patologia_sospechada_id": {"anterior": None, "nuevo": patologia_sospechada_id},
+                "quiere_hallazgos_secundarios": {
+                    "anterior": None,
+                    "nuevo": quiere_hallazgos_secundarios,
+                },
+                "obra_social_id": {"anterior": None, "nuevo": obra_social_id},
+                "es_pompe_urgente": {"anterior": None, "nuevo": es_pompe_urgente},
+                "genes_total": {"anterior": None, "nuevo": len(genes_con_origen)},
+            },
+        )
 
         # Avisa a administrativos para emitir presupuesto (E3) y al paciente
         admins = listar_usuarios_por_rol(Rol.ADMINISTRATIVO)

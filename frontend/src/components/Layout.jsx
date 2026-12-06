@@ -19,6 +19,7 @@ const MENU_POR_ROL = {
         { to: "/medico/pacientes", label: "Pacientes" },
         { to: "/medico/pacientes/nuevo", label: "Alta de paciente" },
         { to: "/medico/cupones", label: "Cupones" },
+        { to: "/auditoria", label: "Auditoría" },
     ],
     gerente_medico: [
         { to: "/gerencia/patologias", label: "Patologías" },
@@ -27,6 +28,7 @@ const MENU_POR_ROL = {
         { to: "/medico/estudios", label: "Estudios" },
         { to: "/seguimiento-vus", label: "Seguimiento VUS" },
         { to: "/medico/pacientes", label: "Pacientes" },
+        { to: "/auditoria", label: "Auditoría" },
     ],
     administrativo: [
         { to: "/administracion/presupuestos", label: "Presupuestos" },
@@ -36,11 +38,13 @@ const MENU_POR_ROL = {
         { to: "/administracion/remuestreos", label: "Remuestreos" },
         { to: "/administracion/estudios", label: "Carga de datos ACTG" },
         { to: "/seguimiento-vus", label: "Seguimiento VUS" },
+        { to: "/auditoria", label: "Auditoría" },
     ],
     bioinformatico: [{ to: "/bioinformatica/cola", label: "Estudios en análisis" }],
     transportista: [{ to: "/transporte/orden-del-dia", label: "Orden diaria" }],
     admin_general: [
         { to: "/admin/dashboard", label: "Panel general" },
+        { to: "/auditoria", label: "Auditoría" },
         { to: "/seguimiento-vus", label: "Seguimiento VUS" },
         { to: "/admin/gerentes-medicos/nuevo", label: "Alta gerente médico" },
         { to: "/admin/administrativos/nuevo", label: "Alta administrativo" },
@@ -87,6 +91,8 @@ export default function Layout({ sesion, onCerrarSesion }) {
     const itemActivo =
         pathname === "/cambiar-password"
             ? "Cambiar contraseña"
+            : pathname.startsWith("/auditoria")
+                ? "Registro de modificaciones"
             : pathname.endsWith("/resultado")
                 ? "Resultado del estudio"
                 : pathname.endsWith("/mapa")

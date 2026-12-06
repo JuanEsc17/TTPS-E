@@ -188,7 +188,23 @@ class MuestraService:
                 turno=turno,
                 tomada_en=fecha_toma,
             )
+            estado_anterior = estudio.estado
             estudio.estado = EstadoEstudio.LISTA_PARA_RETIRAR
+            auditoria_service.registrar_modificacion(
+                entidad_tipo=EntidadAuditable.ESTUDIO,
+                entidad_id=estudio.id,
+                accion=TipoAccionAuditoria.CAMBIO_ESTADO,
+                usuario_id=usuario_actual_id,
+                origen="usuario" if usuario_actual_id is not None else "sistema",
+                motivo=f"Registro de toma de muestra #{muestra.id} (Turno #{turno.id})",
+                cambios={
+                    "estado": {
+                        "anterior": estado_anterior.value,
+                        "nuevo": EstadoEstudio.LISTA_PARA_RETIRAR.value,
+                    },
+                    "muestra_id": {"anterior": None, "nuevo": muestra.id},
+                },
+            )
 
             if turno.paciente and turno.paciente.usuario_id:
                 nombre_centro = turno.centro.nombre if turno.centro else "el centro de extraccion"

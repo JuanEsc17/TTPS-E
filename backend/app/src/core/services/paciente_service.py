@@ -453,7 +453,12 @@ def gestionar_informacion_familiar(
             familiograma_client=familiograma_client,
         )
 
-    paciente_repo.reemplazar_familiares(paciente, familiares_data, familiograma_path)
+    paciente_repo.reemplazar_familiares(
+        paciente,
+        familiares_data,
+        familiograma_path,
+        usuario_id=usuario_actual_id,
+    )
 
     from src.core.services import estudio_service
 

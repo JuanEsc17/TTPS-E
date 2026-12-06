@@ -19,7 +19,6 @@ from src.core.models import (
     TipoAccionAuditoria,
     Usuario,
 )
-from src.core.repos import auditoria_repo
 from src.core.services import auditoria_service
 from src.core.services.excepciones import ErrorDominio
 
@@ -167,7 +166,7 @@ def crear_paciente_completo(
             for sid in fam.get("sintomas_ids", []):
                 db.session.add(FamiliarSintoma(familiar_id=familiar.id, sintoma_id=sid))
 
-        auditoria_repo.registrar_modificacion(
+        auditoria_service.registrar_modificacion(
             entidad_tipo=EntidadAuditable.PACIENTE,
             entidad_id=paciente.id,
             accion=TipoAccionAuditoria.CREACION,
@@ -390,9 +389,17 @@ def reemplazar_familiares(
     paciente: Paciente,
     familiares_data: list[dict],
     familiograma_pdf_path: str | None,
+    *,
+    usuario_id: int | None = None,
 ) -> Paciente:
-    """Reemplaza la nomina de familiares del paciente y actualiza la ruta del familiograma."""
+    """Reemplaza la nomina de familiares, actualiza familiograma y registra auditoria."""
     try:
+        familiares_anteriores = [
+            {"parentesco": f.parentesco, "nombre": f.nombre, "dni": f.dni}
+            for f in paciente.familiares
+        ]
+        familiograma_anterior = paciente.familiograma_pdf_path
+
         # cascade="all, delete-orphan" elimina los familiares previos al limpiar la lista
         paciente.familiares.clear()
         db.session.flush()
@@ -411,6 +418,32 @@ def reemplazar_familiares(
                 db.session.add(FamiliarSintoma(familiar_id=familiar.id, sintoma_id=sid))
 
         paciente.familiograma_pdf_path = familiograma_pdf_path
+
+        familiares_nuevos = [
+            {"parentesco": fam["parentesco"], "nombre": fam["nombre"], "dni": fam.get("dni")}
+            for fam in familiares_data
+        ]
+        cambios_auditoria: dict = {}
+        if familiares_anteriores != familiares_nuevos:
+            cambios_auditoria["familiares"] = {
+                "anterior": familiares_anteriores,
+                "nuevo": familiares_nuevos,
+            }
+        if familiograma_anterior != familiograma_pdf_path:
+            cambios_auditoria["familiograma_pdf_path"] = {
+                "anterior": familiograma_anterior,
+                "nuevo": familiograma_pdf_path,
+            }
+        if cambios_auditoria:
+            auditoria_service.registrar_modificacion(
+                entidad_tipo=EntidadAuditable.PACIENTE,
+                entidad_id=paciente.id,
+                accion=TipoAccionAuditoria.MODIFICACION,
+                cambios=cambios_auditoria,
+                usuario_id=usuario_id,
+                motivo="Actualizacion de informacion familiar y familiograma",
+            )
+
         db.session.commit()
         return paciente
     except SQLAlchemyError as exc:
