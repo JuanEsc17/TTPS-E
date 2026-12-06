@@ -35,6 +35,9 @@ function resolverDestinoAviso(aviso, rol) {
         return { to: "/bioinformatica/cola", label: "Ir a bandeja →" };
     }
     if (rol === "administrativo") {
+        if (/demanda judicial|reautorizaci[oó]n/i.test(msg)) {
+            return { to: "/administracion/autorizaciones", label: "Ver autorizaciones →" };
+        }
         if (/sampleset|sample.?set/i.test(msg)) {
             return {
                 to: aviso.sample_set_id
@@ -52,11 +55,14 @@ function resolverDestinoAviso(aviso, rol) {
         return { to: "/administracion/estudios", label: "Ir a administración →" };
     }
     if (rol === "paciente") {
+        // Escenarios 04/05: la obra social rechazó → cargar la demanda judicial
+        if (aviso.estudio_id && /rechaz/i.test(msg) && /demanda/i.test(msg)) {
+            return { to: `/paciente/estudios/${aviso.estudio_id}/pago`, label: "Cargar demanda →" };
+        }
         if (aviso.turno_id && /consentimiento|orden de extracci[oó]n/i.test(msg)) {
             return { to: "/paciente/mis-turnos", esConsentimiento: true };
         }
-        if (/remuestreo|sacar turno|solicitar (?:un )?(?:nuevo )?turno/i.test(msg)) {
-            return {
+        if (/remuestreo|sacar turno|solicitar (?:un |su )?(?:nuevo )?turno/i.test(msg)) {            return {
                 to: aviso.estudio_id
                     ? `/paciente/estudios/${aviso.estudio_id}/turno`
                     : "/paciente/turno",
