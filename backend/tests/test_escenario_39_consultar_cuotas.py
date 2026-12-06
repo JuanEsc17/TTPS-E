@@ -422,3 +422,22 @@ def test_si_falla_dos_veces_responde_503_reintentable(app, client, datos, monkey
 
     assert resp.status_code == 503
     assert resp.get_json()["retryable"] is True
+
+def test_plan_anulado_no_suma_deuda_pero_si_lo_cobrado(app, client, datos, session):
+    # pac2 pierde su plan: su cuota #1 ya estaba pagada (50) y la #2 sigue pendiente (50)
+    datos["cuotas2"][0].pago.anulado = True
+    session.commit()
+
+    resp = client.get(URL_ADMIN, headers=_auth_headers(app, datos["admin"]))
+
+    data = resp.get_json()["data"]
+    assert data["resumen"] == {
+        "total_pagado_usd": "150.00",        # lo cobrado del plan anulado sigue contando
+        "total_pendiente_usd": "100.00",     # antes 150: los 50 del plan anulado ya no son deuda
+        "total_vencido_usd": "100.00",
+        "cantidad_cuotas_vencidas": 1,
+    }
+    assert data["paginacion"]["total"] == 5   # en el listado siguen apareciendo
+    anulada = next(i for i in data["items"] if i["cuota_id"] == datos["cuotas2"][1].id)
+    assert anulada["estado"] == "pendiente"
+    assert anulada["pago_anulado"] is True
