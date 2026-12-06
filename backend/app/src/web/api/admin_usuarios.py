@@ -8,12 +8,12 @@ from src.web.validators.admin_usuarios_validator import (
     RegistroAdministrativoSchema,
     RegistroGerenteMedicoSchema,
 )
-
+from src.core.models import Rol
 admin_usuarios_bp = Blueprint("admin_usuarios", __name__, url_prefix="/api/v1/admin")
 
 
 @admin_usuarios_bp.route("/gerentes-medicos", methods=["POST"])
-@requiere_sesion()
+@requiere_sesion(roles=[Rol.ADMIN_GENERAL], codigo_rol_denegado="SOLO_ADMIN_GENERAL")
 def registrar_gerente_medico():
     payload = request.get_json(silent=True) or {}
     try:
@@ -26,7 +26,7 @@ def registrar_gerente_medico():
     return jsonify({"ok": True, "data": resultado}), 201
 
 @admin_usuarios_bp.route("/administrativos", methods=["POST"])
-@requiere_sesion()
+@requiere_sesion(roles=[Rol.ADMIN_GENERAL], codigo_rol_denegado="SOLO_ADMIN_GENERAL")
 def registrar_administrativo():
     payload = request.get_json(silent=True) or {}
     try:
