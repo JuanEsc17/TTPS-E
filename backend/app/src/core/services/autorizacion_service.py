@@ -13,19 +13,9 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
-
+from src.clients import ClienteError, EmailClient, ObraSocialClient
 from src.clients.cupones_client import CuponesClient
 from src.clients.exceptions import ClienteValidacionError
-from src.core.models.estudios import Estudio
-from src.core.repos.economia_repo import EconomiaRepo
-from src.core.services.economia_service import (
-    CENTAVO,
-    REINTENTOS_API_CUPONES,
-    EconomiaService,
-    _cupones_caida,
-    _usd,
-)
-from src.clients import ClienteError, EmailClient, ObraSocialClient
 from src.core.models.economia import Autorizacion, Cupon, Demanda, Pago
 from src.core.models.enums import (
     CanalAviso,
@@ -38,9 +28,22 @@ from src.core.models.enums import (
     TipoAccionAuditoria,
     TipoPago,
 )
+from src.core.models.estudios import Estudio
 from src.core.models.usuarios import Usuario
 from src.core.repos import usuario_repo
-from src.core.services import almacenamiento_service, auditoria_service, obra_social_service
+from src.core.repos.economia_repo import EconomiaRepo
+from src.core.services import (
+    almacenamiento_service,
+    auditoria_service,
+    obra_social_service,
+)
+from src.core.services.economia_service import (
+    CENTAVO,
+    REINTENTOS_API_CUPONES,
+    EconomiaService,
+    _cupones_caida,
+    _usd,
+)
 from src.core.services.excepciones import (
     ErrorBaseDatos,
     ErrorConflicto,

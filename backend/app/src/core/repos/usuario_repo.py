@@ -1,10 +1,9 @@
 """Repositorio de acceso a datos de usuario y seguridad de acceso"""
 import logging
-
-
 from datetime import UTC, datetime
-from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from src.core.database import db
 from src.core.models import (
     CodigoVerificacion,

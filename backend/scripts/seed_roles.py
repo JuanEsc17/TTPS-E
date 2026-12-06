@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
-from src.core.models import Especialidad 
+
 from sqlalchemy import select
 from src import create_app
 from src.core.database import create_tables, db
 from src.core.models import (
     DispositivoConocido,
+    Especialidad,
     Medico,
     Paciente,
     Patologia,

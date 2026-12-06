@@ -1,13 +1,11 @@
 """Validacion de entrada del Escenario 04 (autorizacion por obra social)."""
 from __future__ import annotations
 
-
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from src.core.models.enums import ResultadoAutorizacion
 from src.core.services.excepciones import ErrorDatosInvalidos, ErrorDominio
-
 
 CODIGO_INVALIDO = "DATOS_AUTORIZACION_INVALIDOS"
 RESULTADOS_VALIDOS = {

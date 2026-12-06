@@ -14,7 +14,11 @@ from src.clients import ClienteError
 from src.clients.exceptions import ClienteValidacionError
 from src.core.models.enums import ResultadoAutorizacion
 from src.core.models.estudios import Estudio
-from src.core.services.excepciones import ErrorConflicto, ErrorDominio, ErrorServicioExterno
+from src.core.services.excepciones import (
+    ErrorConflicto,
+    ErrorDominio,
+    ErrorServicioExterno,
+)
 
 logger = logging.getLogger(__name__)
 

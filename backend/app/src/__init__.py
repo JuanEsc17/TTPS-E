@@ -19,6 +19,7 @@ from .web.api.bioinformatica import bioinformatica_bp
 from .web.api.chatbot import chatbot_bp
 from .web.api.cuotas import cuotas_bp
 from .web.api.cupones import cupones_bp
+from .web.api.demandas import demandas_bp
 from .web.api.estudios import estudios_bp
 from .web.api.logistica import logistica_bp
 from .web.api.medicos import medicos_bp
@@ -33,8 +34,6 @@ from .web.api.sample_sets import sample_sets_bp
 from .web.api.snomed import snomed_bp
 from .web.api.webhooks import webhooks_bp
 from .web.handlers.errors import registrar_manejadores_errores
-from .web.api.demandas import demandas_bp
-
 
 
 def _cargar_entorno(ruta_env: Path | None = None) -> None:

@@ -1,6 +1,7 @@
 """Blueprint del panel del admin general (/api/v1/admin)."""
 from flask import Blueprint, g, jsonify, request
 from marshmallow import ValidationError
+from src.core.models import Rol
 from src.core.services import usuario_service
 from src.core.services.excepciones import ErrorDatosInvalidos
 from src.web.decorators.auth import requiere_sesion
@@ -8,7 +9,7 @@ from src.web.validators.admin_usuarios_validator import (
     RegistroAdministrativoSchema,
     RegistroGerenteMedicoSchema,
 )
-from src.core.models import Rol
+
 admin_usuarios_bp = Blueprint("admin_usuarios", __name__, url_prefix="/api/v1/admin")
 
 

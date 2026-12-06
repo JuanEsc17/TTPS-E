@@ -2,6 +2,7 @@
 import logging
 import re
 from typing import NoReturn
+
 from src.core.models import Rol, Usuario
 from src.core.repos import medico_repo, usuario_repo
 from src.core.services.excepciones import (
@@ -11,7 +12,6 @@ from src.core.services.excepciones import (
     ErrorSinPermiso,
 )
 from src.core.services.seguridad import hashear_password, validar_politica_password
-
 
 logger = logging.getLogger(__name__)
 _REGEX_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")

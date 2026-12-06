@@ -39,7 +39,6 @@ from src.core.models import (
 from src.core.models.reglas import calcular_precio
 from src.core.services.seguridad import SCOPE_ACCESO_COMPLETO, emitir_token
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
