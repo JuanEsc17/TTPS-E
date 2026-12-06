@@ -3,7 +3,7 @@ import { listarCuotasAdminRequest } from "../api/pagos";
 
 const LIMITE = 20;
 
-const FILTROS_INICIALES = { dni: "", estado: "", fecha_desde: "", fecha_hasta: "" };
+const FILTROS_INICIALES = { dni: "", estudio_id: "", estado: "", fecha_desde: "", fecha_hasta: "" };
 
 const ESTADOS = [
     { valor: "", texto: "Todos" },
@@ -83,14 +83,14 @@ export default function CuotasAdminPage({ sesion }) {
             .then((datos) => setCarga({ clave, datos, error: null }))
             .catch((err) => {
                 if (err?.name === "AbortError") return;
-                setCarga((prev) => ({
+                setCarga({
                     clave,
-                    datos: prev.datos,
+                    datos: null,
                     error: {
                         mensaje: MENSAJES_ERROR[err.code] || err.message || "No se pudieron cargar las cuotas.",
                         reintentable: err.retryable,
                     },
-                }));
+                });
             });
         return () => controller.abort();
     }, [token, esAdmin, filtros, pagina, clave]);
@@ -118,6 +118,10 @@ export default function CuotasAdminPage({ sesion }) {
         e.preventDefault();
         if (form.fecha_desde && form.fecha_hasta && form.fecha_desde > form.fecha_hasta) {
             setErrorForm("La fecha 'desde' no puede ser posterior a la fecha 'hasta'.");
+            return;
+        }
+        if (form.estudio_id && Number(form.estudio_id) < 1) {
+            setErrorForm("El número de estudio debe ser mayor a 0.");
             return;
         }
         if (form.dni && form.dni.length < 7) {
@@ -155,7 +159,7 @@ export default function CuotasAdminPage({ sesion }) {
                 aria-label="Filtrar cuotas de pacientes"
                 className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs"
             >
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-6">
                     <div>
                         <label htmlFor="cuotas-dni" className="mb-1 block text-xs font-medium text-slate-700">
                             DNI del paciente
@@ -168,6 +172,21 @@ export default function CuotasAdminPage({ sesion }) {
                             value={form.dni}
                             onChange={(e) => cambiarCampo("dni", soloDigitos(e.target.value))}
                             placeholder="DNI completo"
+                            className={INPUT}
+                        />
+                    </div>
+                                        <div>
+                        <label htmlFor="cuotas-estudio" className="mb-1 block text-xs font-medium text-slate-700">
+                            Estudio #
+                        </label>
+                        <input
+                            id="cuotas-estudio"
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={9}
+                            value={form.estudio_id}
+                            onChange={(e) => cambiarCampo("estudio_id", soloDigitos(e.target.value))}
+                            placeholder="Nº de estudio"
                             className={INPUT}
                         />
                     </div>
@@ -266,7 +285,7 @@ export default function CuotasAdminPage({ sesion }) {
                 <div className="flex items-center justify-between">
                     <h2 className="text-sm font-semibold text-slate-900">Cuotas</h2>
                     <p role="status" aria-live="polite" className="text-[11px] text-slate-500">
-                        {cargando ? "Cargando cuotas de pacientes..." : `${total} cuota(s) encontradas`}
+                        {cargando ? "Cargando cuotas de pacientes..." : `${total} cuota(s) encontrada(s)`}
                     </p>
                 </div>
 
