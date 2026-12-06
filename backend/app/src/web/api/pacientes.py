@@ -50,7 +50,7 @@ def listar_mis_medicos_autorizados():
 
 
 @pacientes_bp.get("/mi-perfil/cupones")
-@requiere_sesion(roles=Rol.PACIENTE)
+@requiere_sesion(roles=Rol.PACIENTE, codigo_rol_denegado="FORBIDDEN_ROLE")
 def listar_mis_cupones():
     cupones = cupon_service.listar_mis_cupones(paciente_usuario_id=g.usuario_actual.id)
     return _respuesta_privada(cupones, 200)
