@@ -11,17 +11,28 @@ from .web.api.turnos import turnos_bp
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 load_dotenv()
 
+from .web.api.admin_usuarios import admin_usuarios_bp
+from .web.api.auditoria import auditoria_bp
 from .web.api.auth import auth_bp
+from .web.api.autorizaciones import autorizaciones_bp
 from .web.api.bioinformatica import bioinformatica_bp
 from .web.api.chatbot import chatbot_bp
+from .web.api.cuotas import cuotas_bp
+from .web.api.cupones import cupones_bp
+from .web.api.demandas import demandas_bp
+from .web.api.estudios import estudios_bp
 from .web.api.logistica import logistica_bp
 from .web.api.medicos import medicos_bp
 from .web.api.muestras import muestras_bp
 from .web.api.pacientes import pacientes_bp
+from .web.api.pagos import pagos_bp
 from .web.api.patologias import patologias_bp
+from .web.api.presupuestos import presupuestos_bp
 from .web.api.resultados import resultados_bp
 from .web.api.salud import salud_bp
+from .web.api.sample_sets import sample_sets_bp
 from .web.api.snomed import snomed_bp
+from .web.api.webhooks import webhooks_bp
 from .web.handlers.errors import registrar_manejadores_errores
 
 
@@ -89,8 +100,19 @@ def create_app(config: dict | None = None) -> Flask:
     app.register_blueprint(patologias_bp)
     app.register_blueprint(chatbot_bp)
     app.register_blueprint(bioinformatica_bp)
+    app.register_blueprint(estudios_bp)
     app.register_blueprint(resultados_bp)
+    app.register_blueprint(sample_sets_bp)
     app.register_blueprint(salud_bp)
+    app.register_blueprint(autorizaciones_bp)
+    app.register_blueprint(presupuestos_bp)
+    app.register_blueprint(cupones_bp)
+    app.register_blueprint(pagos_bp)
+    app.register_blueprint(cuotas_bp)
+    app.register_blueprint(demandas_bp)
+    app.register_blueprint(webhooks_bp)
+    app.register_blueprint(auditoria_bp)
+    
 
     @app.cli.command("init-db")
     def init_db_cli() -> None:
@@ -110,4 +132,31 @@ def create_app(config: dict | None = None) -> Flask:
             f"Errores: {len(resumen['errores'])}"
         )
 
+    @app.cli.command("procesar-recordatorios-vus")
+    def procesar_recordatorios_vus_cli() -> None:
+        """Ejecuta el cron diario de recordatorios preventivos (30d) y anuales por diagnostico VUS."""
+        from .core.services import estudio_service
+
+        resumen = estudio_service.procesar_recordatorios_vus()
+        print(
+            f"Estudios evaluados: {resumen['procesados']} | "
+            f"Preavisos 30d: {resumen['preaviso_30d']} | "
+            f"Cumplimientos anuales: {resumen['cumplimiento_anual']} | "
+            f"Avisos emitidos: {resumen['avisos_emitidos']} | "
+            f"Errores: {len(resumen['errores'])}"
+        )
+
+    @app.cli.command("procesar-cuotas-vencidas")
+    def procesar_cuotas_vencidas_cli() -> None:
+        """Ejecuta el cron diario (00:30 ART) que marca cuotas impagas vencidas y avisa al paciente."""
+        from .core.services.economia_service import EconomiaService
+
+        resumen = EconomiaService.marcar_cuotas_vencidas()
+        print(
+            f"Cuotas marcadas como vencidas: {resumen['procesadas']} "
+            f"(fecha corte: {resumen['fecha_corte']})"
+        )
+
+    app.register_blueprint(admin_usuarios_bp)   
+    
     return app

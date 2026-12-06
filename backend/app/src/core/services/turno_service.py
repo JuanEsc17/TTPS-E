@@ -1,17 +1,26 @@
 """Servicio de logica de negocio para turnos y centros de extraccion."""
 from __future__ import annotations
 
+import calendar
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from flask import current_app, has_app_context
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from src.clients import ClienteError, EmailClient
-from src.core.models.enums import CanalAviso, EstadoEstudio, ResultadoAutorizacion
+from src.core.models.enums import (
+    CanalAviso,
+    EntidadAuditable,
+    EstadoEstudio,
+    EstadoPago,
+    ResultadoAutorizacion,
+    TipoAccionAuditoria,
+)
 from src.core.models.estudios import Estudio
-from src.core.models.reglas import MAX_AUSENCIAS
+from src.core.models.reglas import MAX_AUSENCIAS, MAX_MESES_ANTICIPACION_TURNO
 from src.core.models.turnos import CentroExtraccion
 from src.core.repos.turno_repo import TurnoRepo
+from src.core.services import auditoria_service
 from src.core.services.formato_correo import asunto_correo, formatear_correo
 
 # Constantes de agenda segun LEL (Lunes a viernes 9 a 18 cada 15 min, sin feriados)
@@ -60,11 +69,23 @@ class TurnoService:
         if estudio.estado == EstadoEstudio.AUTORIZADO:
             return True
         if estudio.estado == EstadoEstudio.CREADO and estudio.presupuesto:
-            return any(not p.anulado for p in estudio.presupuesto.pagos)
+            return any(
+                not p.anulado and p.estado in (EstadoPago.PAGADO, EstadoPago.PARCIAL)
+                for p in estudio.presupuesto.pagos
+            )
         return (
             estudio.estado == EstadoEstudio.REMUESTREO_REQUERIDO
             or (estudio.estado == EstadoEstudio.TURNO_SACADO and estudio.ausencias < MAX_AUSENCIAS)
         )
+
+    @classmethod
+    def estudio_admite_nuevo_turno(cls, estudio: Estudio) -> bool:
+        """Indica si el estudio esta habilitado y no posee un turno activo pendiente."""
+        turno_activo = next(
+            (t for t in estudio.turnos if t.activo and t.asistio is None),
+            None,
+        )
+        return cls._esta_habilitado_para_turno(estudio) and turno_activo is None
 
     @staticmethod
     def _serializar_centro_dict(centro: CentroExtraccion | None) -> dict[str, Any] | None:
@@ -108,6 +129,7 @@ class TurnoService:
                             "duracion_minutos": DURACION_SLOT_MINUTOS,
                             "ausencias_acumuladas": e.ausencias,
                             "max_ausencias": MAX_AUSENCIAS,
+                            "consentimiento_pdf_url": f"/api/v1/turnos/{turno_activo.id}/consentimiento-pdf",
                             "centro": cls._serializar_centro_dict(turno_activo.centro),
                         }
                         if turno_activo
@@ -170,6 +192,8 @@ class TurnoService:
                         if (muestra_turno and muestra_turno.tomada_en)
                         else None
                     ),
+                    "consentimiento_pdf_disponible": bool(t.activo or t.asistio is True),
+                    "consentimiento_pdf_url": f"/api/v1/turnos/{t.id}/consentimiento-pdf",
                     "centro": cls._serializar_centro_dict(t.centro),
                 }
             )
@@ -191,6 +215,16 @@ class TurnoService:
 
         # 3. Feriados adicionales dinamicos
         return not bool(feriados_adicionales and fecha in feriados_adicionales)
+
+    @staticmethod
+    def fecha_maxima_turno(fecha_base: date | None = None) -> date:
+        """Calcula la fecha maxima permitida (hasta 4 meses desde hoy)."""
+        base = fecha_base or date.today()
+        total_meses = (base.year * 12 + (base.month - 1)) + MAX_MESES_ANTICIPACION_TURNO
+        anio = total_meses // 12
+        mes = (total_meses % 12) + 1
+        ultimo_dia = calendar.monthrange(anio, mes)[1]
+        return date(anio, mes, min(base.day, ultimo_dia))
 
     @staticmethod
     def generar_slots_teoricos_del_dia(fecha: date) -> list[datetime]:
@@ -234,6 +268,13 @@ class TurnoService:
         fecha_actual = ahora or datetime.now()
         if fecha_actual.tzinfo is not None:
             fecha_actual = fecha_actual.replace(tzinfo=None)
+
+        if fecha > cls.fecha_maxima_turno(fecha_actual.date()):
+            return {
+                "centro": centro,
+                "fecha": fecha.isoformat(),
+                "slots_libres": [],
+            }, None, 200
 
         # Generamos los 36 slots del dia (de 09:00 a 17:45)
         slots_teoricos = cls.generar_slots_teoricos_del_dia(fecha)
@@ -287,9 +328,20 @@ class TurnoService:
             return None, "No tiene permisos para solicitar turno para este estudio.", 403
 
         # 4. Validar reglas de agenda del horario solicitado (inicio)
-        # 4.1. Debe ser un horario futuro
-        if inicio <= datetime.now():
+        # 4.1. Debe ser un horario futuro y dentro del horizonte de 4 meses
+        ahora_actual = datetime.now()
+        if inicio <= ahora_actual:
             return None, "El horario del turno debe ser posterior a la fecha y hora actual.", 422
+
+        if inicio.date() > cls.fecha_maxima_turno(ahora_actual.date()):
+            return (
+                None,
+                (
+                    f"Los turnos solo pueden reservarse hasta {MAX_MESES_ANTICIPACION_TURNO} "
+                    "meses despues de la fecha actual."
+                ),
+                422,
+            )
 
         # 4.2. Debe ser un dia laborable (lunes a viernes no feriado)
         if not cls.es_dia_laborable(inicio.date(), feriados_adicionales):
@@ -326,9 +378,25 @@ class TurnoService:
                 estudio_id=estudio.id,
                 inicio=inicio,
             )
+            estado_anterior = estudio.estado
             estudio.estado = EstadoEstudio.TURNO_SACADO
+            auditoria_service.registrar_modificacion(
+                entidad_tipo=EntidadAuditable.ESTUDIO,
+                entidad_id=estudio.id,
+                accion=TipoAccionAuditoria.CAMBIO_ESTADO,
+                usuario_id=usuario_actual_id if usuario_actual_id is not None else estudio.paciente.usuario_id,
+                origen="usuario",
+                motivo=f"Reserva de turno de extraccion #{turno.id} en {centro.nombre}",
+                cambios={
+                    "estado": {
+                        "anterior": estado_anterior.value,
+                        "nuevo": EstadoEstudio.TURNO_SACADO.value,
+                    },
+                    "turno_id": {"anterior": None, "nuevo": turno.id},
+                },
+            )
 
-            # Generar aviso pendiente de envio
+            # Generar aviso pendiente de envio por mail (recordatorio)
             mensaje_aviso = (
                 f"Turno reservado para el {inicio.strftime('%d/%m/%Y %H:%M')} en {centro.nombre}. "
                 f"Recuerde que al acumular {MAX_AUSENCIAS} ausencias perdera el pago del estudio."
@@ -340,7 +408,26 @@ class TurnoService:
                 enviado=False,
             )
 
-            # Despacho de correo y documentacion mediante EmailClient
+            # Generar PDF de Orden de Extraccion y Consentimiento Informado y guardarlo junto al turno
+            ruta_pdf, error_pdf, status_pdf = cls._generar_y_guardar_consentimiento_pdf(turno.id)
+            if error_pdf:
+                TurnoRepo.deshacer_cambios()
+                return None, error_pdf, status_pdf
+
+            # Emitir aviso in-app (CanalAviso.APP) con descarga directa del PDF
+            mensaje_aviso_app = (
+                f"Orden de extracción y Consentimiento informado (PDF) disponibles para el Turno #{turno.id} "
+                f"del Estudio #{estudio.id} ({inicio.strftime('%d/%m/%Y %H:%M')} en {centro.nombre}). "
+                "Descargalos desde este aviso o en Mis turnos."
+            )
+            TurnoRepo.crear_aviso(
+                usuario_id=estudio.paciente.usuario_id,
+                mensaje=mensaje_aviso_app,
+                canal=CanalAviso.APP,
+                enviado=True,
+            )
+
+            # Despacho de correo recordatorio mediante EmailClient
             cliente_email = cls._resolver_email_client(email_client)
 
             if cliente_email is not None:
@@ -378,7 +465,7 @@ class TurnoService:
                                 "Indicaciones importantes",
                                 [
                                     "No requiere ayuno ni preparación especial.",
-                                    "Recuerde llevar impresa y firmada la Orden de extraccion y la plantilla de Consentimiento informado.",
+                                    "El PDF con la Orden de extracción y el Consentimiento informado fue enviado como aviso dentro de la app y quedó guardado en su turno para descargarlo cuando lo necesite (recuerde llevarlo impreso y firmado).",
                                     f"Límite de inasistencias: se permiten hasta {MAX_AUSENCIAS} ausencias máximas. Al acumular {MAX_AUSENCIAS} ausencias perderá el pago del estudio.",
                                 ],
                             ),
@@ -392,6 +479,7 @@ class TurnoService:
                         referencia=f"TURNO-{turno.id}",
                     )
                 except (ClienteError, OSError) as exc:
+                    cls._eliminar_pdf_silencioso(ruta_pdf)
                     TurnoRepo.deshacer_cambios()
                     return (
                         None,
@@ -402,6 +490,7 @@ class TurnoService:
             TurnoRepo.marcar_aviso_enviado(aviso)
             TurnoRepo.guardar_cambios()
         except IntegrityError:
+            cls._eliminar_pdf_silencioso(locals().get("ruta_pdf"))
             TurnoRepo.deshacer_cambios()
             return (
                 None,
@@ -409,6 +498,7 @@ class TurnoService:
                 409,
             )
         except SQLAlchemyError as exc:
+            cls._eliminar_pdf_silencioso(locals().get("ruta_pdf"))
             TurnoRepo.deshacer_cambios()
             return None, f"Error inesperado al registrar el turno: {exc!s}", 500
 
@@ -423,13 +513,117 @@ class TurnoService:
             "estado_estudio": estudio.estado.value,
             "ausencias_acumuladas": estudio.ausencias,
             "max_ausencias": MAX_AUSENCIAS,
+            "consentimiento_pdf_url": f"/api/v1/turnos/{turno.id}/consentimiento-pdf",
             "documentacion_enviada": {
                 "orden_extraccion": True,
                 "consentimiento_informado": True,
                 "recordatorio": True,
+                "canal_pdf": "app",
+                "pdf_url": f"/api/v1/turnos/{turno.id}/consentimiento-pdf",
             },
         }
         return resultado, None, 201
+
+    @staticmethod
+    def ruta_consentimiento_pdf(turno_id: int) -> str:
+        """Retorna la ruta relativa del PDF de orden y consentimiento del turno."""
+        return f"storage/turnos/orden_consentimiento_turno_{turno_id}.pdf"
+
+    @staticmethod
+    def _eliminar_pdf_silencioso(ruta_relativa: str | None) -> None:
+        """Limpia un PDF recien generado ante rollback transaccional sin propagar fallos."""
+        if not ruta_relativa:
+            return
+        from src.clients import ClienteError as _ClienteError
+        from src.core.services import almacenamiento_service
+
+        try:
+            almacenamiento_service.eliminar_archivo(ruta_relativa)
+        except (OSError, _ClienteError):
+            pass
+
+    @classmethod
+    def _generar_y_guardar_consentimiento_pdf(
+        cls, turno_id: int
+    ) -> tuple[str | None, str | None, int]:
+        """Genera y almacena el PDF de Orden de Extraccion y Consentimiento del turno."""
+        from src.clients import ClienteError as _ClienteError
+        from src.core.services import almacenamiento_service
+        from src.core.services.pdf_consentimiento import (
+            construir_pdf_orden_y_consentimiento,
+        )
+
+        turno_pdf = TurnoRepo.obtener_turno_para_pdf(turno_id)
+        if not turno_pdf or not turno_pdf.estudio or not turno_pdf.centro:
+            return None, f"No se pudieron cargar los datos del turno {turno_id} para el PDF.", 500
+
+        ruta_pdf = cls.ruta_consentimiento_pdf(turno_pdf.id)
+        try:
+            pdf_bytes = construir_pdf_orden_y_consentimiento(
+                turno=turno_pdf,
+                estudio=turno_pdf.estudio,
+                centro=turno_pdf.centro,
+            )
+            almacenamiento_service.guardar_bytes(
+                ruta_pdf,
+                pdf_bytes,
+                content_type="application/pdf",
+            )
+        except (OSError, _ClienteError) as exc:
+            return (
+                None,
+                f"No se pudo generar o guardar la orden de extraccion y consentimiento: {exc!s}",
+                502,
+            )
+        return ruta_pdf, None, 200
+
+    @classmethod
+    def descargar_consentimiento_pdf(
+        cls,
+        turno_id: int,
+        usuario_actual_id: int,
+    ) -> tuple[tuple[bytes, str] | None, str | None, int]:
+        """Verifica titularidad del turno y retorna (bytes_pdf, nombre_archivo) para descarga."""
+        from src.clients import ClienteError as _ClienteError
+        from src.core.services import almacenamiento_service
+        from src.core.services.pdf_consentimiento import (
+            construir_pdf_orden_y_consentimiento,
+        )
+
+        turno = TurnoRepo.obtener_turno_para_pdf(turno_id)
+        if not turno:
+            return None, f"El turno con ID {turno_id} no existe.", 404
+
+        paciente = turno.paciente or (turno.estudio.paciente if turno.estudio else None)
+        if not paciente or paciente.usuario_id != usuario_actual_id:
+            return None, "No tiene permisos para descargar la documentacion de este turno.", 403
+
+        if not turno.estudio or not turno.centro:
+            return None, "El turno no tiene estudio o centro asociado para generar el PDF.", 404
+
+        ruta_pdf = cls.ruta_consentimiento_pdf(turno.id)
+        nombre_archivo = f"orden_consentimiento_turno_{turno.id}.pdf"
+        try:
+            pdf_bytes = almacenamiento_service.leer_bytes(ruta_pdf)
+            if pdf_bytes is None:
+                pdf_bytes = construir_pdf_orden_y_consentimiento(
+                    turno=turno,
+                    estudio=turno.estudio,
+                    centro=turno.centro,
+                )
+                almacenamiento_service.guardar_bytes(
+                    ruta_pdf,
+                    pdf_bytes,
+                    content_type="application/pdf",
+                )
+        except (OSError, _ClienteError) as exc:
+            return (
+                None,
+                f"No se pudo recuperar la orden y consentimiento del turno: {exc!s}",
+                502,
+            )
+
+        return (pdf_bytes, nombre_archivo), None, 200
 
     @staticmethod
     def _determinar_estado_retorno_estudio(estudio: Estudio) -> EstadoEstudio:
@@ -473,12 +667,28 @@ class TurnoService:
 
         try:
             TurnoRepo.cancelar_turno(turno)
+            estado_anterior = estudio.estado
             estudio.estado = cls._determinar_estado_retorno_estudio(estudio)
+            auditoria_service.registrar_modificacion(
+                entidad_tipo=EntidadAuditable.ESTUDIO,
+                entidad_id=estudio.id,
+                accion=TipoAccionAuditoria.CAMBIO_ESTADO,
+                usuario_id=usuario_actual_id,
+                origen="usuario",
+                motivo=f"Cancelacion de turno de extraccion #{turno.id} por el paciente",
+                cambios={
+                    "estado": {
+                        "anterior": estado_anterior.value,
+                        "nuevo": estudio.estado.value,
+                    },
+                    "turno_cancelado_id": {"anterior": turno.id, "nuevo": None},
+                },
+            )
             TurnoRepo.crear_aviso(
                 usuario_id=turno.paciente.usuario_id,
                 mensaje=(
-                    f"Su turno del {turno.inicio.strftime('%d/%m/%Y %H:%M')} fue cancelado. "
-                    "Ya puede solicitar un nuevo turno de extraccion."
+                    f"Su turno del {turno.inicio.strftime('%d/%m/%Y %H:%M')} "
+                    f"(Estudio #{estudio.id}) fue cancelado. Ya puede solicitar un nuevo turno de extraccion."
                 ),
                 canal=CanalAviso.APP,
                 enviado=True,

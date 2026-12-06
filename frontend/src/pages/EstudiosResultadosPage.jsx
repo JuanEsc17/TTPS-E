@@ -26,11 +26,29 @@ const FILTROS = [
     { id: "en_curso", label: "En curso" },
 ];
 
+const ESTADO_EN_CAMINO = "En camino al laboratorio central";
+const ESTADOS_CON_SEGUIMIENTO = new Set([
+    "En camino al laboratorio central",
+    "En laboratorio central",
+    "En espera de retiro",
+    "En viaje a Corea",
+    "En analisis por bioinformatica",
+    "En analisis de un bioinformatico",
+    "Resultado cargado",
+]);
+
 function formatearSoloFecha(isoDate) {
     if (!isoDate) return "";
     const partes = String(isoDate).split("-");
     return partes.length === 3 ? `${partes[2]}/${partes[1]}/${partes[0]}` : isoDate;
 }
+
+// Texto del botón según la etapa: solo en Creado hay algo para pagar
+const TEXTO_BOTON_PAGO = {
+    Creado: "Pagar estudio",
+    "Pendiente de autorizacion": "Ver trámite con la obra social",
+    Rechazado: "Cargar demanda judicial",
+};
 
 export default function EstudiosResultadosPage({ sesion }) {
     const token = sesion?.access_token;
@@ -81,6 +99,16 @@ export default function EstudiosResultadosPage({ sesion }) {
             en_curso: estudios.length - conResultado,
         };
     }, [estudios]);
+
+    const estudiosConVus = useMemo(
+        () =>
+            estudios
+                .filter((e) => e.tiene_resultado && e.fecha_reevaluacion_vus)
+                .sort((a, b) =>
+                    String(a.fecha_reevaluacion_vus).localeCompare(String(b.fecha_reevaluacion_vus))
+                ),
+        [estudios]
+    );
 
     const estudiosFiltrados = useMemo(() => {
         if (filtro === "con_resultado") return estudios.filter((e) => e.tiene_resultado);
@@ -169,6 +197,36 @@ export default function EstudiosResultadosPage({ sesion }) {
                 </div>
             )}
 
+            {estudiosConVus.length > 0 && (
+                <section
+                    role="note"
+                    aria-label="Recordatorio de seguimiento anual VUS"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/90 px-4 py-3.5 text-xs text-amber-950 shadow-2xs"
+                >
+                    <div>
+                        <p className="font-semibold">
+                            Seguimiento anual por diagnóstico VUS programado
+                        </p>
+                        <p className="mt-0.5 text-amber-900">
+                            Próxima fecha sugerida para nuevo estudio / reevaluación:{" "}
+                            <strong className="font-mono">
+                                {formatearSoloFecha(estudiosConVus[0].fecha_reevaluacion_vus)}
+                            </strong>
+                            {estudiosConVus.length > 1
+                                ? ` (${estudiosConVus.length} estudios en seguimiento)`
+                                : ` (Estudio #${estudiosConVus[0].estudio_id})`}
+                            .
+                        </p>
+                    </div>
+                    <Link
+                        to="/seguimiento-vus"
+                        className="shrink-0 rounded-xl border border-amber-300 bg-white px-3.5 py-2 text-xs font-semibold text-amber-900 transition hover:bg-amber-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B4F8A]"
+                    >
+                        Ver seguimiento VUS →
+                    </Link>
+                </section>
+            )}
+
             <section className="tarjeta-cristal">
                 <div className="h-1.5 w-full bg-gradient-to-r from-[#062846] via-[#0B4F8A] to-[#0891B2]" />
                 <div className="space-y-4 p-5 sm:p-6">
@@ -229,10 +287,20 @@ export default function EstudiosResultadosPage({ sesion }) {
                                 const badgeDiag = est.resultado?.diagnostico
                                     ? BADGE_DIAGNOSTICO[est.resultado.diagnostico]
                                     : null;
+                                const requiereRemuestreo = est.estado === "Remuestreo requerido";
+                                const enCaminoLab = est.estado === ESTADO_EN_CAMINO;
+                                const tieneMapaSeguimiento =
+                                    esPaciente && ESTADOS_CON_SEGUIMIENTO.has(est.estado);
                                 return (
                                     <li
                                         key={est.estudio_id}
-                                        className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200/90 bg-white/95 p-4 shadow-2xs transition hover:border-[#0B4F8A]/40"
+                                        className={`flex flex-wrap items-center justify-between gap-4 rounded-xl border p-4 shadow-2xs transition ${
+                                            requiereRemuestreo
+                                                ? "border-amber-300/90 bg-amber-50/40 hover:border-amber-400"
+                                                : enCaminoLab
+                                                    ? "border-cyan-300/80 bg-cyan-50/25 hover:border-[#0891B2]"
+                                                    : "border-slate-200/90 bg-white/95 hover:border-[#0B4F8A]/40"
+                                        }`}
                                     >
                                         <div className="min-w-0 space-y-1">
                                             <div className="flex flex-wrap items-center gap-2">
@@ -241,9 +309,11 @@ export default function EstudiosResultadosPage({ sesion }) {
                                                 </span>
                                                 <span
                                                     className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
-                                                        est.tiene_resultado
+                                                        est.tiene_resultado || enCaminoLab
                                                             ? "border-cyan-200 bg-cyan-50 text-[#0B4F8A]"
-                                                            : "border-slate-200 bg-slate-100 text-slate-600"
+                                                            : requiereRemuestreo
+                                                                ? "border-amber-200 bg-amber-50 text-amber-800"
+                                                                : "border-slate-200 bg-slate-100 text-slate-600"
                                                     }`}
                                                 >
                                                     {est.estado}
@@ -282,6 +352,42 @@ export default function EstudiosResultadosPage({ sesion }) {
                                                 )}
                                             </p>
 
+                                            {esPaciente && requiereRemuestreo && (
+                                                <p className="text-[11px] font-medium text-amber-800">
+                                                    Tu muestra requiere una nueva extracción sin cargo adicional.
+                                                </p>
+                                            )}
+
+                                            {Array.isArray(est.historial_remuestreos) &&
+                                                est.historial_remuestreos.length > 0 && (
+                                                    <div className="space-y-1 pt-0.5">
+                                                        {est.historial_remuestreos.map((h) => (
+                                                            <p
+                                                                key={h.muestra_id}
+                                                                className="text-[11px] text-slate-600"
+                                                            >
+                                                                <span className="font-semibold text-slate-700">
+                                                                    Historial de muestra:
+                                                                </span>{" "}
+                                                                Muestra #{h.muestra_id}
+                                                                {h.sample_set_id
+                                                                    ? ` (Lote #${h.sample_set_id})`
+                                                                    : ""}{" "}
+                                                                ·{" "}
+                                                                {h.viajo_a_corea
+                                                                    ? "Viajó a Corea"
+                                                                    : h.estado_origen || "En proceso"}{" "}
+                                                                → Remuestreo requerido (
+                                                                {h.motivo_descarte_label || h.motivo_descarte}
+                                                                )
+                                                                {h.fecha
+                                                                    ? ` · ${formatearSoloFecha(h.fecha)}`
+                                                                    : ""}
+                                                            </p>
+                                                        ))}
+                                                    </div>
+                                                )}
+
                                             {est.tiene_resultado && est.fecha_reevaluacion_vus && (
                                                 <p className="text-[11px] font-medium text-amber-800">
                                                     Reevaluación anual por VUS sugerida para:{" "}
@@ -293,6 +399,21 @@ export default function EstudiosResultadosPage({ sesion }) {
                                         </div>
 
                                         <div className="flex flex-wrap items-center gap-2">
+                                            {tieneMapaSeguimiento && (
+                                                <Link
+                                                    to={`/paciente/estudios/${est.estudio_id}/mapa`}
+                                                    className={
+                                                        enCaminoLab
+                                                            ? "inline-flex items-center gap-1.5 rounded-xl bg-[#0891B2] px-3.5 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#0E7490] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0891B2] focus-visible:ring-offset-1"
+                                                            : "inline-flex items-center gap-1.5 rounded-xl border border-[#0B4F8A]/40 bg-white px-3.5 py-2 text-xs font-semibold text-[#0B4F8A] transition hover:bg-[#EAF2FA] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B4F8A] focus-visible:ring-offset-1"
+                                                    }
+                                                >
+                                                    {enCaminoLab
+                                                        ? "Seguir muestra en el mapa"
+                                                        : "Ver mapa del traslado"}
+                                                </Link>
+                                            )}
+
                                             {est.tiene_resultado ? (
                                                 <>
                                                     <Link
@@ -322,6 +443,40 @@ export default function EstudiosResultadosPage({ sesion }) {
                                                             : "Descargar PDF"}
                                                     </button>
                                                 </>
+                                            ) : esPaciente && (requiereRemuestreo || est.habilitado_para_turno) ? (
+                                                <>
+                                                    <Link
+                                                        to={`/paciente/estudios/${est.estudio_id}/turno`}
+                                                        className="rounded-xl bg-[#0B4F8A] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[#093E6D] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B4F8A] focus-visible:ring-offset-1"
+                                                    >
+                                                        {requiereRemuestreo
+                                                            ? "Solicitar nuevo turno"
+                                                            : "Solicitar turno"}
+                                                    </Link>
+                                                    {est.estado === "Creado" && (
+                                                        <Link
+                                                            to={`/paciente/estudios/${est.estudio_id}/pago`}
+                                                            className="rounded-xl border border-[#0B4F8A] bg-white px-3.5 py-2 text-xs font-semibold text-[#0B4F8A] transition hover:bg-[#EAF2FA] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B4F8A] focus-visible:ring-offset-1"
+                                                        >
+                                                            Ver pago
+                                                        </Link>
+                                                    )}
+                                                    {est.cantidad_analisis > 1 && (
+                                                        <Link
+                                                            to={`/estudios/${est.estudio_id}/resultado`}
+                                                            className="rounded-xl border border-[#0B4F8A] bg-white px-3.5 py-2 text-xs font-semibold text-[#0B4F8A] transition hover:bg-[#EAF2FA] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B4F8A] focus-visible:ring-offset-1"
+                                                        >
+                                                            Ver historial
+                                                        </Link>
+                                                    )}
+                                                </>
+                                            ) : esPaciente && TEXTO_BOTON_PAGO[est.estado] ? (
+                                                <Link
+                                                    to={`/paciente/estudios/${est.estudio_id}/pago`}
+                                                    className="rounded-xl bg-[#0B4F8A] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[#093E6D] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B4F8A] focus-visible:ring-offset-1"
+                                                >
+                                                    {TEXTO_BOTON_PAGO[est.estado]}
+                                                </Link>
                                             ) : est.cantidad_analisis > 1 ? (
                                                 <Link
                                                     to={`/estudios/${est.estudio_id}/resultado`}
@@ -329,11 +484,11 @@ export default function EstudiosResultadosPage({ sesion }) {
                                                 >
                                                     Ver historial
                                                 </Link>
-                                            ) : (
+                                            ) : !tieneMapaSeguimiento ? (
                                                 <span className="text-xs font-medium text-slate-400">
                                                     Resultado aún no disponible
                                                 </span>
-                                            )}
+                                            ) : null}
                                         </div>
                                     </li>
                                 );

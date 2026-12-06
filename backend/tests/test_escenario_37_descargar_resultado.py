@@ -658,3 +658,77 @@ def test_error_bd_al_marcar_avisos_leidos_no_bloquea_consulta_resultado(
     assert r.status_code == 200
     assert r.get_json()["resultado_actual"]["positivo"] is True
     assert "error_marcar_avisos_leidos" in caplog.text
+
+
+def test_marcar_aviso_leido_individual_e_aislamiento(app, client, session, datos_escenario_37):
+    """PATCH /api/avisos/<id>/leer decrementa no_leidos, es idempotente y bloquea IDOR."""
+    u_pac = datos_escenario_37["u_paciente"]
+    u_otro = datos_escenario_37["u_paciente_otro"]
+
+    a1 = Aviso(usuario_id=u_pac.id, mensaje="Aviso APP 1", canal=CanalAviso.APP, leido=False)
+    a2 = Aviso(usuario_id=u_pac.id, mensaje="Aviso APP 2", canal=CanalAviso.APP, leido=False)
+    a_mail = Aviso(usuario_id=u_pac.id, mensaje="Aviso MAIL", canal=CanalAviso.MAIL, leido=False)
+    session.add_all([a1, a2, a_mail])
+    session.commit()
+
+    # Sin auth -> 401
+    assert client.patch(f"/api/avisos/{a1.id}/leer").status_code == 401
+
+    headers_pac = _headers_para(app, u_pac)
+    headers_otro = _headers_para(app, u_otro)
+
+    # Otro usuario no puede marcar aviso ajeno (404, sin modificar BD)
+    r_ajeno = client.patch(f"/api/avisos/{a1.id}/leer", headers=headers_otro)
+    assert r_ajeno.status_code == 404
+    assert r_ajeno.get_json()["code"] == "AVISO_NO_ENCONTRADO"
+    session.expire_all()
+    assert session.get(Aviso, a1.id).leido is False
+
+    # Aviso de canal MAIL no es accesible desde el endpoint APP
+    r_mail = client.patch(f"/api/avisos/{a_mail.id}/leer", headers=headers_pac)
+    assert r_mail.status_code == 404
+
+    # Marcar a1 decrementa de 2 a 1
+    r1 = client.patch(f"/api/avisos/{a1.id}/leer", headers=headers_pac)
+    assert r1.status_code == 200
+    assert r1.get_json() == {"ok": True, "aviso_id": a1.id, "leido": True, "no_leidos": 1}
+
+    # Idempotente: volver a marcar a1 mantiene no_leidos en 1
+    r1_rep = client.patch(f"/api/avisos/{a1.id}/leer", headers=headers_pac)
+    assert r1_rep.status_code == 200
+    assert r1_rep.get_json()["no_leidos"] == 1
+
+    session.expire_all()
+    assert session.get(Aviso, a1.id).leido is True
+    assert session.get(Aviso, a2.id).leido is False
+
+
+def test_marcar_todos_avisos_leidos(app, client, session, datos_escenario_37):
+    """PATCH /api/avisos/leer-todos marca solo avisos APP del usuario autenticado."""
+    u_pac = datos_escenario_37["u_paciente"]
+    u_otro = datos_escenario_37["u_paciente_otro"]
+
+    a1 = Aviso(usuario_id=u_pac.id, mensaje="Aviso 1", canal=CanalAviso.APP, leido=False)
+    a2 = Aviso(usuario_id=u_pac.id, mensaje="Aviso 2", canal=CanalAviso.APP, leido=False)
+    a_mail = Aviso(usuario_id=u_pac.id, mensaje="Mail", canal=CanalAviso.MAIL, leido=False)
+    a_otro = Aviso(usuario_id=u_otro.id, mensaje="Otro usuario", canal=CanalAviso.APP, leido=False)
+    session.add_all([a1, a2, a_mail, a_otro])
+    session.commit()
+
+    assert client.patch("/api/avisos/leer-todos").status_code == 401
+
+    headers_pac = _headers_para(app, u_pac)
+    r = client.patch("/api/avisos/leer-todos", headers=headers_pac)
+    assert r.status_code == 200
+    assert r.get_json() == {"ok": True, "marcados": 2, "no_leidos": 0}
+
+    session.expire_all()
+    assert session.get(Aviso, a1.id).leido is True
+    assert session.get(Aviso, a2.id).leido is True
+    assert session.get(Aviso, a_mail.id).leido is False
+    assert session.get(Aviso, a_otro.id).leido is False
+
+    # GET /api/avisos confirma 0 no leidos
+    r_list = client.get("/api/avisos", headers=headers_pac)
+    assert r_list.status_code == 200
+    assert r_list.get_json()["no_leidos"] == 0

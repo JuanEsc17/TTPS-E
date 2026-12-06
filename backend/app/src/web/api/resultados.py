@@ -1,10 +1,11 @@
-"""Blueprint de endpoints para resultados, reanalisis y avisos (Escenarios 16, 17 y 37)."""
+"""Blueprint de endpoints para resultados, seguimiento, reanalisis y avisos (Escenarios 16, 17, 32 y 37)."""
 from __future__ import annotations
 
 from flask import Blueprint, Response, g, jsonify, make_response, request
 from src.core.models import Rol
 from src.core.services import bioinformatica_service, resultado_service
 from src.core.services.excepciones import ErrorDominio
+from src.core.services.mapa_seguimiento_service import MapaSeguimientoService
 from src.web.decorators.auth import requiere_sesion
 from src.web.validators.bioinformatica_validator import SolicitudReanalisisSchema
 
@@ -64,11 +65,47 @@ def listar_mis_avisos():
     return resp
 
 
+@resultados_bp.patch("/avisos/<int:aviso_id>/leer")
+@requiere_sesion()
+def marcar_mi_aviso_leido(aviso_id: int):
+    datos = resultado_service.marcar_aviso_leido(
+        aviso_id=aviso_id,
+        usuario=g.usuario_actual,
+    )
+    resp = make_response(jsonify({"ok": True, **datos}), 200)
+    resp.headers["Cache-Control"] = "private, no-store"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    return resp
+
+
+@resultados_bp.patch("/avisos/leer-todos")
+@requiere_sesion()
+def marcar_todos_mis_avisos_leidos():
+    datos = resultado_service.marcar_todos_avisos_leidos(usuario=g.usuario_actual)
+    resp = make_response(jsonify({"ok": True, **datos}), 200)
+    resp.headers["Cache-Control"] = "private, no-store"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    return resp
+
+
 @resultados_bp.get("/estudios/mis-estudios")
 @requiere_sesion()
 def listar_mis_estudios_resultados():
     estudios = resultado_service.listar_estudios_usuario(usuario=g.usuario_actual)
     resp = make_response(jsonify({"ok": True, "estudios": estudios}), 200)
+    resp.headers["Cache-Control"] = "private, no-store"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    return resp
+
+
+@resultados_bp.get("/estudios/<int:estudio_id>/mapa-seguimiento")
+@requiere_sesion(roles=(Rol.PACIENTE,), codigo_rol_denegado="ESTUDIO_AJENO")
+def consultar_mapa_seguimiento(estudio_id: int):
+    datos = MapaSeguimientoService.obtener_mapa_seguimiento(
+        estudio_id=estudio_id,
+        usuario=g.usuario_actual,
+    )
+    resp = make_response(jsonify({"ok": True, "data": datos}), 200)
     resp.headers["Cache-Control"] = "private, no-store"
     resp.headers["X-Content-Type-Options"] = "nosniff"
     return resp

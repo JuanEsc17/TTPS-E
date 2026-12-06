@@ -4,7 +4,18 @@ from __future__ import annotations
 from datetime import date
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Boolean, CheckConstraint, Date, Enum, ForeignKey, Integer
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Date,
+    Enum,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .base import Base, TimestampMixin
@@ -31,7 +42,7 @@ class Estudio(TimestampMixin, Base):
     obra_social_id: Mapped[int | None] = mapped_column(ForeignKey("obras_sociales.id"))
     es_pompe_urgente: Mapped[bool] = mapped_column(Boolean, default=False)   # Pompe y menor de 4 meses
     ausencias: Mapped[int] = mapped_column(Integer, default=0)               # llega a 5 -> vuelve a Creado
-    fecha_reevaluacion_vus: Mapped[date | None] = mapped_column(Date, index=True)
+    fecha_reevaluacion_vus: Mapped[date | None] = mapped_column(Date)
 
     paciente: Mapped[Paciente] = relationship(back_populates="estudios")
     medico: Mapped[Medico] = relationship(back_populates="estudios")
@@ -46,7 +57,15 @@ class Estudio(TimestampMixin, Base):
     datos_crudos: Mapped[DatosCrudos | None] = relationship(back_populates="estudio", uselist=False)
     analisis: Mapped[list[Analisis]] = relationship(back_populates="estudio", order_by="Analisis.id")
 
-    __table_args__ = (CheckConstraint("ausencias BETWEEN 0 AND 5"),)
+    __table_args__ = (
+        CheckConstraint("ausencias BETWEEN 0 AND 5"),
+        Index(
+            "idx_estudios_reevaluacion_vus",
+            "fecha_reevaluacion_vus",
+            sqlite_where=text("fecha_reevaluacion_vus IS NOT NULL"),
+            postgresql_where=text("fecha_reevaluacion_vus IS NOT NULL"),
+        ),
+    )
 
     @property
     def muestra_vigente(self) -> Muestra | None:
@@ -63,3 +82,20 @@ class EstudioGen(Base):
 
     estudio: Mapped[Estudio] = relationship(back_populates="genes")
     gen: Mapped[Gen] = relationship()
+
+class EstudioFamiliarVinculado(TimestampMixin, Base):
+    """Vinculo bidireccional entre estudios de pacientes emparentados en el familiograma."""
+    __tablename__ = "estudios_familiares_vinculados"
+    __table_args__ = (
+        UniqueConstraint("estudio_origen_id", "estudio_relacionado_id", name="uq_vinculo_estudios"),
+        CheckConstraint("estudio_origen_id <> estudio_relacionado_id", name="ck_vinculo_no_circular"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    estudio_origen_id: Mapped[int] = mapped_column(ForeignKey("estudios.id", ondelete="CASCADE"), index=True)
+    estudio_relacionado_id: Mapped[int] = mapped_column(ForeignKey("estudios.id", ondelete="CASCADE"), index=True)
+    familiar_id: Mapped[int] = mapped_column(ForeignKey("familiares.id", ondelete="CASCADE"), index=True)
+    parentesco: Mapped[str] = mapped_column(String(80))
+
+    estudio_origen: Mapped[Estudio] = relationship(foreign_keys=[estudio_origen_id])
+    estudio_relacionado: Mapped[Estudio] = relationship(foreign_keys=[estudio_relacionado_id])

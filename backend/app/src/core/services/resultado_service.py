@@ -33,18 +33,25 @@ from src.core.models import (
     Variante,
     calcular_conclusion_diagnostica,
 )
-from src.core.repos import bioinformatica_repo
+from src.core.repos import auditoria_repo, bioinformatica_repo, paciente_repo
 from src.core.services import almacenamiento_service, auditoria_service
 from src.core.services.excepciones import ErrorDominio
 from src.core.services.formato_correo import asunto_correo, formatear_correo
 from src.core.services.pdf_resultado import construir_pdf_resultado
+from src.core.services.turno_service import TurnoService
 
 logger = logging.getLogger(__name__)
 _EMAIL_CLIENT_ORIGINAL = EmailClient
 _PATRON_ESTUDIO_AVISO = re.compile(r"estudio #(\d+)(?!\d)", re.IGNORECASE)
+_PATRON_TURNO_AVISO = re.compile(r"turno #(\d+)(?!\d)", re.IGNORECASE)
+_PATRON_SAMPLE_SET_AVISO = re.compile(r"sampleset #(\d+)(?!\d)", re.IGNORECASE)
 _ROLES_PERMITIDOS_RESULTADO = frozenset(
     {Rol.PACIENTE, Rol.MEDICO, Rol.GERENTE_MEDICO, Rol.BIOINFORMATICO}
 )
+_ETIQUETAS_MOTIVO_DESCARTE: dict[str, str] = {
+    "adn_insuficiente": "ADN insuficiente",
+    "desnaturalizada": "Muestra desnaturalizada",
+}
 
 
 def ahora_utc_naive() -> datetime:
@@ -238,6 +245,13 @@ def preparar_resultado_en_transaccion(
         estudio.fecha_reevaluacion_vus = fecha_proximo_estudio
         fecha_vus_nueva = fecha_proximo_estudio.isoformat() if fecha_proximo_estudio else None
 
+        if diagnostico == ConclusionDiagnostica.VUS and fecha_proximo_estudio is not None:
+            motivo_auditoria = "Programación automática de nuevo estudio en 1 año por diagnóstico VUS"
+        elif fecha_vus_anterior is not None:
+            motivo_auditoria = "Resolución de diagnóstico VUS tras nuevo análisis"
+        else:
+            motivo_auditoria = "Carga de resultado bioinformatico"
+
         auditoria_service.registrar_modificacion(
             entidad_tipo=EntidadAuditable.ESTUDIO,
             entidad_id=estudio.id,
@@ -250,9 +264,15 @@ def preparar_resultado_en_transaccion(
                 "diagnostico": {"anterior": None, "nuevo": diagnostico.value},
                 "fecha_reevaluacion_vus": {"anterior": fecha_vus_anterior, "nuevo": fecha_vus_nueva},
             },
-            motivo="Carga de resultado bioinformatico",
+            motivo=motivo_auditoria,
             ip_origen=ip_origen,
         )
+        if diagnostico == ConclusionDiagnostica.VUS and fecha_proximo_estudio is not None:
+            logger.info(
+                "[resultado_service] STEP 1 vus_fecha_anual_guardada estudio_id=%s fecha=%s",
+                estudio.id,
+                fecha_vus_nueva,
+            )
 
         aviso_texto = (
             f"El resultado del estudio #{estudio.id} ya esta disponible (diagnostico: {diagnostico.value})."
@@ -417,9 +437,12 @@ def _verificar_acceso_resultado(estudio: Estudio, usuario: Usuario) -> None:
         if estudio.medico is not None and estudio.medico.usuario_id == usuario.id:
             return
         medico = bioinformatica_repo.buscar_medico_por_usuario_id(usuario.id)
-        if medico is not None and any(a.solicitado_por_id == medico.id for a in estudio.analisis):
+        if medico is not None and (
+            any(a.solicitado_por_id == medico.id for a in estudio.analisis)
+            or paciente_repo.medico_tiene_autorizacion_activa(estudio.paciente_id, medico.id)
+        ):
             return
-        # shortcut: pacientes_medicos_autorizados (Escenario 40) y estudios_familiares_vinculados (Escenario 41) aun no existen en models/; extender aqui al implementarlos
+        # shortcut: estudios_familiares_vinculados (Escenario 41) aun no existe en models/; extender aqui al implementarlo
         _denegar_acceso_resultado(estudio.id, usuario)
     _denegar_acceso_resultado(estudio.id, usuario)
 
@@ -519,6 +542,53 @@ def _serializar_resultado_analisis(
     }
 
 
+def _serializar_historial_remuestreos(
+    estudio: Estudio,
+    registros: list[Any],
+) -> list[dict[str, Any]]:
+    """Arma el historial de muestras descartadas y viajes a Corea previos del estudio."""
+    por_muestra_id: dict[int, Any] = {}
+    for reg in registros:
+        cambios = reg.cambios if isinstance(reg.cambios, dict) else {}
+        estado_nuevo = (cambios.get("estado") or {}).get("nuevo")
+        if estado_nuevo != EstadoEstudio.REMUESTREO_REQUERIDO.value:
+            continue
+        muestra_id = (cambios.get("muestra_descartada_id") or {}).get("nuevo")
+        if isinstance(muestra_id, int):
+            por_muestra_id[muestra_id] = reg
+
+    historial: list[dict[str, Any]] = []
+    for muestra in estudio.muestras:
+        if muestra.motivo_descarte is None:
+            continue
+        reg = por_muestra_id.get(muestra.id)
+        cambios = reg.cambios if (reg and isinstance(reg.cambios, dict)) else {}
+        estado_origen = (cambios.get("estado") or {}).get("anterior")
+        if estado_origen is None and muestra.sample_set_id is not None:
+            estado_origen = EstadoEstudio.EN_VIAJE_COREA.value
+        fecha_evento = (reg.fecha if reg else None) or muestra.updated_at or muestra.created_at
+        motivo_valor = muestra.motivo_descarte.value
+        historial.append(
+            {
+                "muestra_id": muestra.id,
+                "sample_set_id": muestra.sample_set_id,
+                "estado_origen": estado_origen,
+                "viajo_a_corea": (
+                    estado_origen == EstadoEstudio.EN_VIAJE_COREA.value
+                    or muestra.sample_set_id is not None
+                ),
+                "motivo_descarte": motivo_valor,
+                "motivo_descarte_label": _ETIQUETAS_MOTIVO_DESCARTE.get(
+                    motivo_valor, motivo_valor
+                ),
+                "observaciones_calidad": muestra.observaciones_calidad,
+                "motivo": reg.motivo if reg else None,
+                "fecha": fecha_evento.isoformat() if fecha_evento else None,
+            }
+        )
+    return historial
+
+
 def listar_estudios_usuario(*, usuario: Usuario) -> list[dict[str, Any]]:
     """Lista los estudios visibles para el usuario autenticado junto al resumen de su resultado."""
     if usuario.rol not in _ROLES_PERMITIDOS_RESULTADO:
@@ -531,6 +601,10 @@ def listar_estudios_usuario(*, usuario: Usuario) -> list[dict[str, Any]]:
         estudios = bioinformatica_repo.listar_estudios_de_medico(medico.id) if medico else []
     else:
         estudios = bioinformatica_repo.listar_estudios_por_estado(EstadoEstudio.RESULTADO_CARGADO)
+
+    auditorias_por_estudio = auditoria_repo.listar_cambios_estado_estudios(
+        [e.id for e in estudios]
+    )
 
     items: list[dict[str, Any]] = []
     for est in estudios:
@@ -559,6 +633,12 @@ def listar_estudios_usuario(*, usuario: Usuario) -> list[dict[str, Any]]:
                 "tiene_resultado": tiene_resultado,
                 "tiene_datos_crudos": est.datos_crudos is not None,
                 "cantidad_analisis": len(est.analisis),
+                "habilitado_para_turno": (
+                    usuario.rol == Rol.PACIENTE and TurnoService.estudio_admite_nuevo_turno(est)
+                ),
+                "historial_remuestreos": _serializar_historial_remuestreos(
+                    est, auditorias_por_estudio.get(est.id, [])
+                ),
                 "resultado": (
                     {
                         "resultado_id": res.id,
@@ -713,6 +793,16 @@ def _extraer_estudio_id_aviso(mensaje: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def _extraer_turno_id_aviso(mensaje: str) -> int | None:
+    match = _PATRON_TURNO_AVISO.search(mensaje or "")
+    return int(match.group(1)) if match else None
+
+
+def _extraer_sample_set_id_aviso(mensaje: str) -> int | None:
+    match = _PATRON_SAMPLE_SET_AVISO.search(mensaje or "")
+    return int(match.group(1)) if match else None
+
+
 def listar_avisos_usuario(
     *,
     usuario: Usuario,
@@ -746,9 +836,69 @@ def listar_avisos_usuario(
                 "enviado_en": a.enviado_en.isoformat() if a.enviado_en else None,
                 "created_at": a.created_at.isoformat() if a.created_at else None,
                 "estudio_id": _extraer_estudio_id_aviso(a.mensaje),
+                "turno_id": _extraer_turno_id_aviso(a.mensaje),
+                "sample_set_id": _extraer_sample_set_id_aviso(a.mensaje),
             }
             for a in avisos
         ],
+    }
+
+
+def marcar_aviso_leido(*, aviso_id: int, usuario: Usuario) -> dict[str, Any]:
+    """Marca un aviso individual del usuario como leido (idempotente) y devuelve no_leidos."""
+    aviso = bioinformatica_repo.obtener_aviso_usuario(
+        aviso_id,
+        usuario.id,
+        canal=CanalAviso.APP,
+    )
+    if aviso is None:
+        raise ErrorDominio(
+            "El aviso solicitado no existe.",
+            codigo="AVISO_NO_ENCONTRADO",
+            http_status=404,
+        )
+
+    if not aviso.leido:
+        aviso.leido = True
+        try:
+            bioinformatica_repo.guardar_cambios()
+        except SQLAlchemyError as exc:
+            bioinformatica_repo.deshacer_cambios()
+            raise ErrorDominio(
+                "No se pudo actualizar el estado del aviso.",
+                codigo="DB_ERROR",
+                http_status=500,
+                reintentable=True,
+            ) from exc
+
+    no_leidos = bioinformatica_repo.contar_avisos_no_leidos(usuario.id, canal=CanalAviso.APP)
+    return {
+        "aviso_id": aviso.id,
+        "leido": True,
+        "no_leidos": no_leidos,
+    }
+
+
+def marcar_todos_avisos_leidos(*, usuario: Usuario) -> dict[str, Any]:
+    """Marca como leidos todos los avisos en aplicacion del usuario autenticado."""
+    try:
+        marcados = bioinformatica_repo.marcar_todos_avisos_leidos(
+            usuario.id,
+            canal=CanalAviso.APP,
+        )
+        bioinformatica_repo.guardar_cambios()
+    except SQLAlchemyError as exc:
+        bioinformatica_repo.deshacer_cambios()
+        raise ErrorDominio(
+            "No se pudieron marcar los avisos como leidos.",
+            codigo="DB_ERROR",
+            http_status=500,
+            reintentable=True,
+        ) from exc
+
+    return {
+        "marcados": marcados,
+        "no_leidos": 0,
     }
 
 

@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
-import { listarAvisosRequest } from "../api/resultados";
+import { Link, useNavigate } from "react-router-dom";
+import {
+    listarAvisosRequest,
+    marcarAvisoLeidoRequest,
+    marcarTodosAvisosLeidosRequest,
+} from "../api/resultados";
+import { descargarConsentimientoTurnoPdfRequest } from "../api/turnos";
 
 const ROLES_CON_ENLACE_RESULTADO = new Set([
     "paciente",
@@ -8,6 +13,86 @@ const ROLES_CON_ENLACE_RESULTADO = new Set([
     "gerente_medico",
     "bioinformatico",
 ]);
+
+function resolverDestinoAviso(aviso, rol) {
+    const msg = aviso.mensaje || "";
+    const puedeAbrirResultado = ROLES_CON_ENLACE_RESULTADO.has(rol);
+
+    if (puedeAbrirResultado && /reevaluaci[oó]n|diagn[oó]stico vus|resultado vus/i.test(msg)) {
+        return {
+            to: aviso.estudio_id ? `/estudios/${aviso.estudio_id}/resultado` : "/seguimiento-vus",
+            label: "Ver seguimiento VUS →",
+            clase: "text-amber-800",
+        };
+    }
+    if (puedeAbrirResultado && aviso.estudio_id && /resultado/i.test(msg)) {
+        return {
+            to: `/estudios/${aviso.estudio_id}/resultado`,
+            label: "Ver resultado →",
+        };
+    }
+    if (rol === "bioinformatico" && /reanalisis|bioinformatic/i.test(msg)) {
+        return { to: "/bioinformatica/cola", label: "Ir a bandeja →" };
+    }
+    if (rol === "administrativo") {
+        if (/demanda judicial|reautorizaci[oó]n/i.test(msg)) {
+            return { to: "/administracion/autorizaciones", label: "Ver autorizaciones →" };
+        }
+        if (/sampleset|sample.?set/i.test(msg)) {
+            return {
+                to: aviso.sample_set_id
+                    ? `/administracion/sample-sets?sampleSetId=${aviso.sample_set_id}`
+                    : "/administracion/sample-sets",
+                label: "Ver sample set →",
+            };
+        }
+        if (/presupuesto/i.test(msg)) {
+            return { to: "/administracion/presupuestos", label: "Ver presupuestos →" };
+        }
+        if (/remuestreo/i.test(msg)) {
+            return { to: "/administracion/remuestreos", label: "Ver remuestreos →" };
+        }
+        return { to: "/administracion/estudios", label: "Ir a administración →" };
+    }
+    if (rol === "paciente") {
+        // Escenarios 04/05: la obra social rechazó → cargar la demanda judicial
+        if (aviso.estudio_id && /rechaz/i.test(msg) && /demanda/i.test(msg)) {
+            return { to: `/paciente/estudios/${aviso.estudio_id}/pago`, label: "Cargar demanda →" };
+        }
+        if (aviso.turno_id && /consentimiento|orden de extracci[oó]n/i.test(msg)) {
+            return { to: "/paciente/mis-turnos", esConsentimiento: true };
+        }
+        if (/remuestreo|sacar turno|solicitar (?:un |su )?(?:nuevo )?turno/i.test(msg)) {            return {
+                to: aviso.estudio_id
+                    ? `/paciente/estudios/${aviso.estudio_id}/turno`
+                    : "/paciente/turno",
+                label: /remuestreo|nuevo/i.test(msg) ? "Sacar nuevo turno →" : "Sacar turno →",
+            };
+        }
+        if (/presupuesto|cuota|pago|mercadopago/i.test(msg)) {
+            return {
+                to: aviso.estudio_id
+                    ? `/paciente/estudios/${aviso.estudio_id}/pago`
+                    : "/paciente/estudios",
+                label: /cuota/i.test(msg) ? "Ver cuotas →" : "Ver pago →",
+            };
+        }
+        if (/turno/i.test(msg)) {
+            return { to: "/paciente/mis-turnos", label: "Ver mis turnos →" };
+        }
+        return { to: "/paciente/estudios", label: "Ver mis estudios →" };
+    }
+    if (rol === "medico" || rol === "gerente_medico") {
+        if (/historia cl[ií]nica/i.test(msg)) {
+            return { to: "/medico/pacientes", label: "Ver pacientes →" };
+        }
+        return { to: "/medico/estudios", label: "Ver estudios →" };
+    }
+    if (rol === "transportista") {
+        return { to: "/transporte/orden-del-dia", label: "Ver orden del día →" };
+    }
+    return null;
+}
 
 function formatearFechaAviso(iso) {
     if (!iso) return "";
@@ -22,11 +107,15 @@ function formatearFechaAviso(iso) {
 }
 
 export default function CampanaAvisos({ sesion }) {
+    const navigate = useNavigate();
     const token = sesion?.access_token;
     const rol = sesion?.usuario?.rol;
 
     const [abierto, setAbierto] = useState(false);
     const [recargaId, setRecargaId] = useState(0);
+    const [marcandoTodos, setMarcandoTodos] = useState(false);
+    const [descargandoTurnoId, setDescargandoTurnoId] = useState(null);
+    const [errorDescarga, setErrorDescarga] = useState("");
     const claveActual = `${token || ""}:${recargaId}`;
     const [estadoCarga, setEstadoCarga] = useState({
         clave: null,
@@ -38,6 +127,7 @@ export default function CampanaAvisos({ sesion }) {
 
     const contenedorRef = useRef(null);
     const botonRef = useRef(null);
+    const marcandoIdsRef = useRef(new Set());
 
     useEffect(() => {
         if (!token) return;
@@ -98,6 +188,21 @@ export default function CampanaAvisos({ sesion }) {
     const mismoUsuario = estadoCarga.token === token;
     const cargando = Boolean(token) && estadoCarga.clave !== claveActual;
     const noLeidos = mismoUsuario ? estadoCarga.noLeidos : 0;
+
+    async function handleDescargarConsentimiento(turnoId) {
+        if (!token || !turnoId || descargandoTurnoId) return;
+        setDescargandoTurnoId(turnoId);
+        setErrorDescarga("");
+        try {
+            await descargarConsentimientoTurnoPdfRequest({ token, turnoId });
+        } catch (err) {
+            setErrorDescarga(
+                err?.message || "No se pudo descargar el PDF de consentimiento."
+            );
+        } finally {
+            setDescargandoTurnoId(null);
+        }
+    }
     const avisos = mismoUsuario ? estadoCarga.avisos : [];
     const error = estadoCarga.clave === claveActual ? estadoCarga.error : "";
 
@@ -107,7 +212,62 @@ export default function CampanaAvisos({ sesion }) {
         if (proximo) setRecargaId((n) => n + 1);
     }
 
-    const puedeAbrirResultado = ROLES_CON_ENLACE_RESULTADO.has(rol);
+    async function handleMarcarLeido(aviso) {
+        if (!token || !aviso || aviso.leido || marcandoIdsRef.current.has(aviso.id)) return;
+        marcandoIdsRef.current.add(aviso.id);
+        setEstadoCarga((prev) => {
+            if (prev.token !== token) return prev;
+            const existiaNoLeido = prev.avisos.some((a) => a.id === aviso.id && !a.leido);
+            if (!existiaNoLeido) return prev;
+            return {
+                ...prev,
+                noLeidos: Math.max(0, prev.noLeidos - 1),
+                avisos: prev.avisos.map((a) =>
+                    a.id === aviso.id ? { ...a, leido: true } : a
+                ),
+            };
+        });
+        try {
+            const res = await marcarAvisoLeidoRequest({ token, avisoId: aviso.id });
+            setEstadoCarga((prev) =>
+                prev.token === token ? { ...prev, noLeidos: res.no_leidos } : prev
+            );
+        } catch {
+            setRecargaId((n) => n + 1);
+        } finally {
+            marcandoIdsRef.current.delete(aviso.id);
+        }
+    }
+
+    async function handleMarcarTodosLeidos() {
+        if (!token || marcandoTodos || noLeidos <= 0) return;
+        setMarcandoTodos(true);
+        try {
+            await marcarTodosAvisosLeidosRequest(token);
+            setEstadoCarga((prev) =>
+                prev.token === token
+                    ? {
+                          ...prev,
+                          noLeidos: 0,
+                          avisos: prev.avisos.map((a) => ({ ...a, leido: true })),
+                      }
+                    : prev
+            );
+        } catch {
+            setRecargaId((n) => n + 1);
+        } finally {
+            setMarcandoTodos(false);
+        }
+    }
+
+    function handleClickAviso(aviso, destino) {
+        handleMarcarLeido(aviso);
+        if (destino?.to) {
+            setAbierto(false);
+            navigate(destino.to);
+        }
+    }
+
     const etiquetaBoton =
         noLeidos > 0
             ? `Avisos (${noLeidos} sin leer)`
@@ -155,7 +315,7 @@ export default function CampanaAvisos({ sesion }) {
                     aria-label="Avisos del sistema"
                     className="absolute right-0 mt-2 w-[min(23rem,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-xl shadow-[#062846]/15"
                 >
-                    <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/80 px-4 py-3">
+                    <div className="flex items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/80 px-4 py-3">
                         <div className="flex items-center gap-2">
                             <h2 className="text-xs font-semibold text-slate-900">Avisos</h2>
                             {noLeidos > 0 && (
@@ -164,14 +324,27 @@ export default function CampanaAvisos({ sesion }) {
                                 </span>
                             )}
                         </div>
-                        <button
-                            type="button"
-                            onClick={() => setRecargaId((n) => n + 1)}
-                            disabled={cargando}
-                            className="text-[11px] font-semibold text-[#0B4F8A] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B4F8A] disabled:opacity-50"
-                        >
-                            {cargando ? "Actualizando..." : "Actualizar"}
-                        </button>
+                        <div className="flex items-center gap-3">
+                            {noLeidos > 0 && (
+                                <button
+                                    type="button"
+                                    onClick={handleMarcarTodosLeidos}
+                                    disabled={marcandoTodos || cargando}
+                                    aria-label="Marcar todas las notificaciones como leídas"
+                                    className="text-[11px] font-semibold text-[#0B4F8A] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B4F8A] disabled:opacity-50"
+                                >
+                                    {marcandoTodos ? "Marcando..." : "Leer todas"}
+                                </button>
+                            )}
+                            <button
+                                type="button"
+                                onClick={() => setRecargaId((n) => n + 1)}
+                                disabled={cargando || marcandoTodos}
+                                className="text-[11px] font-semibold text-slate-600 hover:text-[#0B4F8A] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B4F8A] disabled:opacity-50"
+                            >
+                                {cargando ? "Actualizando..." : "Actualizar"}
+                            </button>
+                        </div>
                     </div>
 
                     <div className="max-h-80 overflow-y-auto">
@@ -197,24 +370,19 @@ export default function CampanaAvisos({ sesion }) {
                         ) : (
                             <ul className="divide-y divide-slate-100">
                                 {avisos.map((aviso) => {
-                                    const esResultado =
-                                        puedeAbrirResultado &&
-                                        Boolean(aviso.estudio_id) &&
-                                        /resultado/i.test(aviso.mensaje || "");
-                                    const esBandejaBio =
-                                        rol === "bioinformatico" &&
-                                        !esResultado &&
-                                        /reanalisis|bioinformatic/i.test(aviso.mensaje || "");
+                                    const destino = resolverDestinoAviso(aviso, rol);
                                     const fecha = formatearFechaAviso(
                                         aviso.enviado_en || aviso.created_at
                                     );
+                                    const esInteractivo = Boolean(destino?.to) || !aviso.leido;
                                     return (
                                         <li
                                             key={aviso.id}
+                                            onClick={() => handleClickAviso(aviso, destino)}
                                             className={`px-4 py-3 text-xs transition ${
                                                 aviso.leido
-                                                    ? "bg-white text-slate-600"
-                                                    : "border-l-2 border-[#0B4F8A] bg-[#EAF2FA]/45 text-slate-900"
+                                                    ? `bg-white text-slate-600 ${esInteractivo ? "cursor-pointer hover:bg-slate-50" : ""}`
+                                                    : "cursor-pointer border-l-2 border-[#0B4F8A] bg-[#EAF2FA]/45 text-slate-900 hover:bg-[#EAF2FA]/80"
                                             }`}
                                         >
                                             <div className="flex items-start justify-between gap-2">
@@ -222,28 +390,60 @@ export default function CampanaAvisos({ sesion }) {
                                                     {aviso.mensaje}
                                                 </p>
                                                 {!aviso.leido && (
-                                                    <span className="shrink-0 rounded-full bg-[#0B4F8A] px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                                                    <button
+                                                        type="button"
+                                                        onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            handleMarcarLeido(aviso);
+                                                        }}
+                                                        aria-label="Marcar notificación como leída"
+                                                        title="Marcar como leída"
+                                                        className="shrink-0 rounded-full bg-[#0B4F8A] px-1.5 py-0.5 text-[10px] font-semibold text-white transition hover:bg-[#093E6D] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B4F8A] focus-visible:ring-offset-1"
+                                                    >
                                                         Nuevo
-                                                    </span>
+                                                    </button>
                                                 )}
                                             </div>
                                             <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-500">
                                                 <span>{fecha}</span>
-                                                {esResultado ? (
+                                                {destino?.esConsentimiento ? (
+                                                    <div className="flex flex-col items-end gap-1">
+                                                        <button
+                                                            type="button"
+                                                            onClick={(e) => {
+                                                                e.stopPropagation();
+                                                                handleMarcarLeido(aviso);
+                                                                handleDescargarConsentimiento(
+                                                                    aviso.turno_id
+                                                                );
+                                                            }}
+                                                            disabled={
+                                                                descargandoTurnoId ===
+                                                                aviso.turno_id
+                                                            }
+                                                            className="font-semibold text-[#0B4F8A] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B4F8A] disabled:opacity-60"
+                                                        >
+                                                            {descargandoTurnoId === aviso.turno_id
+                                                                ? "Descargando..."
+                                                                : "Descargar PDF →"}
+                                                        </button>
+                                                        {errorDescarga && (
+                                                            <span className="text-[10px] text-red-600">
+                                                                {errorDescarga}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                ) : destino?.to ? (
                                                     <Link
-                                                        to={`/estudios/${aviso.estudio_id}/resultado`}
-                                                        onClick={() => setAbierto(false)}
-                                                        className="font-semibold text-[#0B4F8A] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B4F8A]"
+                                                        to={destino.to}
+                                                        onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            handleMarcarLeido(aviso);
+                                                            setAbierto(false);
+                                                        }}
+                                                        className={`font-semibold hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B4F8A] ${destino.clase || "text-[#0B4F8A]"}`}
                                                     >
-                                                        Ver resultado →
-                                                    </Link>
-                                                ) : esBandejaBio ? (
-                                                    <Link
-                                                        to="/bioinformatica/cola"
-                                                        onClick={() => setAbierto(false)}
-                                                        className="font-semibold text-[#0B4F8A] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B4F8A]"
-                                                    >
-                                                        Ir a bandeja →
+                                                        {destino.label}
                                                     </Link>
                                                 ) : null}
                                             </div>

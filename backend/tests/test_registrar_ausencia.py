@@ -10,6 +10,7 @@ from src.core.models import (
     Aviso,
     CentroExtraccion,
     EstadoEstudio,
+    EstadoPago,
     Estudio,
     Medico,
     Muestra,
@@ -132,6 +133,7 @@ def datos_ausencia(session):
     pago = Pago(
         presupuesto_id=presupuesto.id,
         tipo=TipoPago.PARTICULAR,
+        estado=EstadoPago.PAGADO,
         monto_usd=Decimal("150.00"),
         anulado=False,
     )

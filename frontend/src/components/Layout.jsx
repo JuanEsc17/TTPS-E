@@ -7,23 +7,49 @@ import LogoAdn from "./LogoAdn";
 const MENU_POR_ROL = {
     paciente: [
         { to: "/paciente/estudios", label: "Mis estudios" },
-        { to: "/paciente/turno", label: "Sacar turno" },
+        { to: "/seguimiento-vus", label: "Seguimiento VUS" },
         { to: "/paciente/mis-turnos", label: "Mis turnos" },
+        { to: "/paciente/medicos-autorizados", label: "Médicos autorizados" },
         { to: "/chatbot", label: "Asistente de patologías" },
+        { to: "/paciente/cupones", label: "Mis cupones" },
     ],
     medico: [
         { to: "/medico/estudios", label: "Estudios" },
+        { to: "/seguimiento-vus", label: "Seguimiento VUS" },
         { to: "/medico/pacientes", label: "Pacientes" },
         { to: "/medico/pacientes/nuevo", label: "Alta de paciente" },
+        { to: "/medico/cupones", label: "Cupones" },
+        { to: "/auditoria", label: "Auditoría" },
     ],
     gerente_medico: [
         { to: "/gerencia/patologias", label: "Patologías" },
+        { to: "/gerencia/cupones", label: "Crear cupones" },
+        { to: "/medico/cupones", label: "Cartera de cupones" },
         { to: "/medico/estudios", label: "Estudios" },
+        { to: "/seguimiento-vus", label: "Seguimiento VUS" },
+        { to: "/medico/pacientes", label: "Pacientes" },
+        { to: "/auditoria", label: "Auditoría" },
     ],
-    administrativo: [{ to: "/administracion/estudios", label: "Carga de datos ACTG" }],
+    administrativo: [
+        { to: "/administracion/presupuestos", label: "Presupuestos" },
+        { to: "/administracion/cuotas", label: "Cuotas de pacientes" },
+        { to: "/administracion/autorizaciones", label: "Autorizaciones" },
+        { to: "/administracion/muestras", label: "Registro de muestras" },
+        { to: "/administracion/sample-sets", label: "Sample sets" },
+        { to: "/administracion/remuestreos", label: "Remuestreos" },
+        { to: "/administracion/estudios", label: "Carga de datos ACTG" },
+        { to: "/seguimiento-vus", label: "Seguimiento VUS" },
+        { to: "/auditoria", label: "Auditoría" },
+    ],
     bioinformatico: [{ to: "/bioinformatica/cola", label: "Estudios en análisis" }],
     transportista: [{ to: "/transporte/orden-del-dia", label: "Orden diaria" }],
-    admin_general: [{ to: "/admin/dashboard", label: "Panel general" }],
+    admin_general: [
+        { to: "/admin/dashboard", label: "Panel general" },
+        { to: "/auditoria", label: "Auditoría" },
+        { to: "/seguimiento-vus", label: "Seguimiento VUS" },
+        { to: "/admin/gerentes-medicos/nuevo", label: "Alta gerente médico" },
+        { to: "/admin/administrativos/nuevo", label: "Alta administrativo" },
+    ],
 };
 
 const ETIQUETA_ROL = {
@@ -45,10 +71,10 @@ function obtenerIniciales(usuario) {
 export default function Layout({ sesion, onCerrarSesion }) {
     const [menuAbierto, setMenuAbierto] = useState(false);
     const [cerrando, setCerrando] = useState(false);
-    const { pathname } = useLocation();
+    const { pathname, search } = useLocation();
 
     if (!sesion?.access_token) {
-        return <Navigate to="/login" replace />;
+        return <Navigate to="/login" state={{ from: `${pathname}${search}` }} replace />;
     }
 
     async function handleCerrarSesion() {
@@ -66,11 +92,17 @@ export default function Layout({ sesion, onCerrarSesion }) {
     const itemActivo =
         pathname === "/cambiar-password"
             ? "Cambiar contraseña"
+            : pathname.startsWith("/auditoria")
+                ? "Registro de modificaciones"
             : pathname.endsWith("/resultado")
                 ? "Resultado del estudio"
-                : pathname.endsWith("/turno")
-                    ? "Turno de extracción"
-                    : itemsMenu.find((i) => pathname.startsWith(i.to))?.label || "Inicio";
+                : pathname.endsWith("/mapa")
+                    ? "Mapa de seguimiento"
+                    : pathname.endsWith("/historia-clinica")
+                    ? "Historia clínica"
+                    : pathname.endsWith("/turno")
+                        ? "Turno de extracción"
+                        : itemsMenu.find((i) => pathname.startsWith(i.to))?.label || "Inicio";
 
     const contenidoSidebar = (
         <div className="relative flex h-full flex-col justify-between overflow-hidden bg-gradient-to-b from-[#062846] via-[#093D6B] to-[#0B4F8A] p-4 text-white">

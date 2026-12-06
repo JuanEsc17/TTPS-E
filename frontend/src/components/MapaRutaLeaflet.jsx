@@ -1,69 +1,7 @@
 import { useEffect, useRef } from "react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
-
-function crearIconoMarcador({ texto, fondo, borde, anillo, escala = 1 }) {
-    const el = document.createElement("div");
-    el.style.width = "30px";
-    el.style.height = "30px";
-    el.style.borderRadius = "9999px";
-    el.style.backgroundColor = fondo;
-    el.style.color = "#ffffff";
-    el.style.border = `2.5px solid ${borde}`;
-    el.style.boxShadow = anillo
-        ? `0 0 0 5px ${anillo}, 0 4px 10px rgba(15, 23, 42, 0.25)`
-        : "0 3px 8px rgba(15, 23, 42, 0.25)";
-    el.style.display = "flex";
-    el.style.alignItems = "center";
-    el.style.justifyContent = "center";
-    el.style.fontSize = texto.length > 2 ? "10px" : "12px";
-    el.style.fontWeight = "700";
-    el.style.transform = `scale(${escala})`;
-    el.style.transition = "transform 150ms ease";
-    el.textContent = texto;
-
-    return L.divIcon({
-        html: el.outerHTML,
-        className: "",
-        iconSize: [30, 30],
-        iconAnchor: [15, 15],
-        popupAnchor: [0, -16],
-    });
-}
-
-function crearPopupDom(titulo, subtitulo, estado) {
-    const cont = document.createElement("div");
-    cont.style.minWidth = "170px";
-
-    const strong = document.createElement("p");
-    strong.style.margin = "0";
-    strong.style.fontWeight = "700";
-    strong.style.fontSize = "12px";
-    strong.style.color = "#0f172a";
-    strong.textContent = titulo;
-    cont.appendChild(strong);
-
-    if (subtitulo) {
-        const dir = document.createElement("p");
-        dir.style.margin = "2px 0 0";
-        dir.style.fontSize = "11px";
-        dir.style.color = "#475569";
-        dir.textContent = subtitulo;
-        cont.appendChild(dir);
-    }
-
-    if (estado) {
-        const est = document.createElement("p");
-        est.style.margin = "6px 0 0";
-        est.style.fontSize = "11px";
-        est.style.fontWeight = "600";
-        est.style.color = "#0B4F8A";
-        est.textContent = estado;
-        cont.appendChild(est);
-    }
-
-    return cont;
-}
+import { crearIconoMarcador, crearPopupDom } from "./mapaLeafletHelpers";
 
 export default function MapaRutaLeaflet({
     paradas,
@@ -73,6 +11,7 @@ export default function MapaRutaLeaflet({
     onSeleccionarParada,
     modoFijarUbicacion = false,
     onFijarUbicacion,
+    enTransito = false,
 }) {
     const contenedorRef = useRef(null);
     const mapaRef = useRef(null);
@@ -201,7 +140,9 @@ export default function MapaRutaLeaflet({
                     crearPopupDom(
                         "Tu ubicación (Transportista)",
                         `${coordsTransportista[0].toFixed(4)}, ${coordsTransportista[1].toFixed(4)}`,
-                        "Punto de partida del recorrido"
+                        enTransito
+                            ? "Ubicación reportada en tránsito"
+                            : "Punto de partida del recorrido"
                     )
                 )
                 .addTo(capa);
@@ -282,7 +223,7 @@ export default function MapaRutaLeaflet({
                 mapa.fitBounds(puntosBounds, { padding: [36, 36], maxZoom: 14 });
             }
         }
-    }, [paradas, labCentral, ubicacionTransportista, paradaSeleccionadaId, onSeleccionarParada]);
+    }, [paradas, labCentral, ubicacionTransportista, paradaSeleccionadaId, onSeleccionarParada, enTransito]);
 
     useEffect(() => {
         const mapa = mapaRef.current;
@@ -304,7 +245,7 @@ export default function MapaRutaLeaflet({
                 <div className="flex flex-wrap items-center gap-3">
                     <span className="inline-flex items-center gap-1.5">
                         <span className="h-2.5 w-2.5 rounded-full bg-amber-600" aria-hidden="true" />
-                        Transportista (origen)
+                        {enTransito ? "Transportista (en ruta)" : "Transportista (origen)"}
                     </span>
                     <span className="inline-flex items-center gap-1.5">
                         <span className="h-2.5 w-2.5 rounded-full bg-[#0B4F8A]" aria-hidden="true" />

@@ -65,7 +65,7 @@ class TipoAnalisis(enum.Enum):
 
 
 class MotivoDescarte(enum.Enum):
-    VOLUMEN_INSUFICIENTE = "volumen_insuficiente"   # < 2 ml
+    """Motivos tecnicos validos para descartar una muestra y solicitar remuestreo (ADR-004)."""
     ADN_INSUFICIENTE = "adn_insuficiente"
     DESNATURALIZADA = "desnaturalizada"
 
@@ -104,3 +104,23 @@ class TipoAccionAuditoria(enum.Enum):
     CREACION = "creacion"
     MODIFICACION = "modificacion"
     CAMBIO_ESTADO = "cambio_estado"
+
+class EstadoPago(enum.Enum):
+    PENDIENTE = "pendiente"     # plan creado, cuota 1 sin pagar
+    PARCIAL = "parcial"         # cuota 1 pagada, quedan cuotas
+    PAGADO = "pagado"           # todas las cuotas pagadas
+    RECHAZADO = "rechazado"     # MercadoPago rechazo la cuota 1
+    ANULADO = "anulado"
+
+
+class EstadoCuota(enum.Enum):
+    PENDIENTE = "pendiente"
+    PAGADA = "pagada"
+    VENCIDA = "vencida"
+    RECHAZADA = "rechazada"
+    ANULADA = "anulada"         # su pago fue reemplazado por un plan nuevo
+
+
+class MedioPago(enum.Enum):
+    MERCADOPAGO = "mercadopago"
+    OBRA_SOCIAL = "obra_social"

@@ -45,3 +45,15 @@ class ErrorBaseDatos(ErrorDominio):               # 500, reintentable
     def __init__(self, mensaje: str = "Error temporal de base de datos. Intente nuevamente.",
                  codigo: str = "DB_ERROR") -> None:
         super().__init__(mensaje, codigo=codigo, http_status=500, reintentable=True)
+
+class ErrorServicioExterno(ErrorDominio):          # 502
+    """Una API externa respondio mal (5xx, rechazo, respuesta invalida o mala configuracion)."""
+    def __init__(self, mensaje: str, codigo: str = "SERVICIO_EXTERNO_ERROR",
+                 reintentable: bool = False) -> None:
+        super().__init__(mensaje, codigo=codigo, http_status=502, reintentable=reintentable)
+
+
+class ErrorServicioNoDisponible(ErrorDominio):     # 503, reintentable
+    """No se pudo contactar a una API externa (timeout o conexion)."""
+    def __init__(self, mensaje: str, codigo: str = "SERVICIO_NO_DISPONIBLE") -> None:
+        super().__init__(mensaje, codigo=codigo, http_status=503, reintentable=True)
