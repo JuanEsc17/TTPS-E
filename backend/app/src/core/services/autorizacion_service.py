@@ -233,12 +233,11 @@ class AutorizacionService:
         codigo_cupon: str | None = None,
         demanda_id: int | None = None,
         porcentaje_cobertura: Decimal | None = None,
-        cupon_canjeado_id: int | None = None
     ) -> dict[str, Any]:
         """Escenario 04: el Administrativo carga la decision de la obra social."""
         autorizada = resultado == ResultadoAutorizacion.AUTORIZADA
+        cupon_canjeado_id: int | None = None
         try:
-            # ---------- STEP 1: validaciones con lock ----------
             estudio = EconomiaRepo.obtener_estudio_para_presupuesto(estudio_id)
             if estudio is None:
                 raise ErrorNoEncontrado(f"El estudio #{estudio_id} no existe.",
@@ -267,12 +266,12 @@ class AutorizacionService:
                     codigo="DATOS_AUTORIZACION_INVALIDOS",
                 )
             es_reautorizacion = autorizacion.demanda_id is not None
+            porcentaje_envio = None
+            if es_reautorizacion and autorizada:
                 porcentaje_envio = (
                     porcentaje_cobertura if porcentaje_cobertura is not None
                     else estudio.obra_social.porcentaje_cobertura
                 )
-            if es_reautorizacion and autorizada:
-                porcentaje_envio = porcentaje_cobertura or estudio.obra_social.porcentaje_cobertura
 
             cliente_os = cls._cliente_obra_social()
             if not autorizacion.solicitud_externa_id:
@@ -333,12 +332,12 @@ class AutorizacionService:
                     monto_usd=monto,
                     cupon_id=cupon.id if cupon else None,
                     descuento_cupon_usd=descuento,
-                    cupon_canjeado_id = cupon.id
                     cobertura_obra_social_usd=cobertura,
                     anulado=False,
                 )
                 if cupon is not None:
                     cls._consumir_cupon_obra_social(cupon, estudio)
+                    cupon_canjeado_id = cupon.id
 
             # ---------- STEP 4: avisos (APP + MAIL) ----------
 
@@ -347,7 +346,8 @@ class AutorizacionService:
                 mensaje += f" Motivo informado por la obra social: {motivo_rechazo}"
             usuario_paciente_id = estudio.paciente.usuario_id
             EconomiaRepo.crear_aviso(usuario_id=usuario_paciente_id, mensaje=mensaje, canal=CanalAviso.APP)
-            enviado = cls._enviar_mail_autorizacion(estudio, autorizacion, autorizada, mensaje)            EconomiaRepo.crear_aviso(usuario_id=usuario_paciente_id, mensaje=mensaje,
+            enviado = cls._enviar_mail_autorizacion(estudio, autorizacion, autorizada, mensaje)
+            EconomiaRepo.crear_aviso(usuario_id=usuario_paciente_id, mensaje=mensaje,
                                      canal=CanalAviso.MAIL, enviado=enviado)
 
             EconomiaRepo.guardar_cambios()
