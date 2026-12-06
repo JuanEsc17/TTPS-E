@@ -1,5 +1,5 @@
 # WORKFLOW: Escenario 39 – Consultar las cuotas de los pacientes
-**Versión**: 1.1
+**Versión**: 1.2
 **Fecha**: 2026-12-06
 **Autor**: Workflow Architect
 **Estado**: Approved
@@ -80,7 +80,7 @@ El `Administrativo` ingresa al panel `"Cuotas de Pacientes"` o filtra cuotas en 
 **Actor**: `service` -> `repo` (`economia_repo`) -> `PostgreSQL`
 **Action**:
 1. Consulta `cuotas` haciendo `JOIN` con `pagos`, `presupuestos`, `estudios`, `pacientes` y `usuarios`, aplicando los filtros solicitados y ordenando por `Cuota.fecha_vencimiento ASC, Cuota.id ASC`.
-2. Calcula los totales agregados sobre el conjunto filtrado: `total_pagado_usd`, `total_pendiente_usd`, `total_vencido_usd`, `cantidad_cuotas_vencidas`.
+2. Calcula los totales agregados sobre el conjunto filtrado: `total_pagado_usd`, `total_pendiente_usd`, `total_vencido_usd`, `cantidad_cuotas_vencidas`. Las cuotas no pagadas de un `Pago` anulado (`pago_anulado = true`) **no** suman a ningún total (no son deuda cobrable); las pagadas sí suman en `total_pagado_usd`.
 3. Serializa cada cuota con una **lista blanca explícita** (nunca se vuelca el modelo ni sus relaciones): `cuota_id`, `pago_id`, `estudio_id`, `paciente` (`id`, `dni`, `nombre`, `apellido`), `numero_cuota`, `cantidad_cuotas`, `monto_usd`, `fecha_vencimiento`, `estado`, `pagada_en`, `mp_preference_id`, `mp_payment_id`, `pago_anulado`. **No** se incluye `mp_status_detail` ni ningún dato clínico.
 **Timeout**: `4s`
 **Input**: `FiltrosCuotasDTO`
@@ -185,6 +185,7 @@ El `Administrativo` ingresa al panel `"Cuotas de Pacientes"` o filtra cuotas en 
 | **TC-05: Filtros inválidos** | `?estado=foo`, `?limite=101`, `?dni=12ab`, `?fecha_desde=2026-12-10&fecha_hasta=2026-12-01` o `?paciente_id=-1`. | `400 Bad Request` (`FILTROS_INVALIDOS`) en cada caso; no se consulta la base. |
 | **TC-06: Ruta por paciente protegida** | `GET /api/v1/pacientes/{id}/cuotas` invocado por un `Paciente` (con su propio id y con un id inexistente). | `403 Forbidden` (`FORBIDDEN_ROLE`) en ambos casos: nunca `404`, para no revelar qué pacientes existen. |
 | **TC-07: Minimización y caché** | `GET /api/v1/administracion/cuotas` por un `Administrativo`. | Ningún ítem contiene `mp_status_detail` ni datos clínicos (síntomas, historia clínica, variantes); la respuesta lleva `Cache-Control: private, no-store`. |
+| **TC-08: Plan anulado fuera de la deuda** | Un `Pago` con `anulado = true` tiene una cuota `pagada` y otra `pendiente`. | La pagada suma en `total_pagado_usd`; la pendiente **no** suma en `total_pendiente_usd` ni en `total_vencido_usd`, pero sigue en `items` con `pago_anulado: true`. |
 
 ---
 
@@ -204,3 +205,4 @@ El `Administrativo` ingresa al panel `"Cuotas de Pacientes"` o filtra cuotas en 
 |---|---|---|
 | 2026-11-17 | Especificación creada para visibilidad administrativa de cuotas de pacientes (Req. 3). | Marcada como `Approved`. |
 | 2026-12-06 | Revisión AppSec previa a implementar: control de acceso en las 2 rutas (rol antes que existencia), validación estricta de filtros, lista blanca de campos sin `mp_status_detail`, `Cache-Control: no-store`, DNI enmascarado en logs y TC-05 a TC-07. La lógica va en un `cuotas_service` propio (no en `economia_service`, que ya concentra el flujo de pago). | Actualizada a v1.1. |
+| 2026-12-06 | Revisión de código: las cuotas impagas de planes anulados (`Pago.anulado`) quedaban `pendiente` para siempre (el proceso de vencimiento las excluye) e inflaban `total_pendiente_usd`. | El resumen excluye las cuotas no pagadas de planes anulados; siguen visibles en el listado con `pago_anulado: true`. TC-08 agregado. v1.2. |
