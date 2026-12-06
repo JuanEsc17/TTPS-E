@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import contains_eager, joinedload, selectinload
 from src.core.database import db
 from src.core.models.configuracion import Configuracion
@@ -341,10 +341,15 @@ class EconomiaRepo:
     @staticmethod
     def resumen_cuotas_administracion(filtros: dict) -> dict[EstadoCuota, tuple[Decimal, int]]:
         """Suma de montos y cantidad de cuotas por estado, sobre todo el conjunto filtrado (sin paginar)."""
-        stmt = EconomiaRepo._filtrar_cuotas(
-            select(Cuota.estado, func.coalesce(func.sum(Cuota.monto_usd), 0), func.count(Cuota.id)),
-            filtros,
-        ).group_by(Cuota.estado)
+        stmt = (
+            EconomiaRepo._filtrar_cuotas(
+                select(Cuota.estado, func.coalesce(func.sum(Cuota.monto_usd), 0), func.count(Cuota.id)),
+                filtros,
+            )
+            # Un plan anulado ya no se cobra: sus cuotas impagas no son deuda. Lo pagado sí entró.
+            .where(or_(Pago.anulado.is_(False), Cuota.estado == EstadoCuota.PAGADA))
+            .group_by(Cuota.estado)
+        )
         return {estado: (Decimal(monto), cantidad) for estado, monto, cantidad in db.session.execute(stmt).all()}
 
     @staticmethod
