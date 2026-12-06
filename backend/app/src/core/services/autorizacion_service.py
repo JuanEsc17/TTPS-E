@@ -266,7 +266,10 @@ class AutorizacionService:
                     codigo="DATOS_AUTORIZACION_INVALIDOS",
                 )
             es_reautorizacion = autorizacion.demanda_id is not None
-            porcentaje_envio = None
+                porcentaje_envio = (
+                    porcentaje_cobertura if porcentaje_cobertura is not None
+                    else estudio.obra_social.porcentaje_cobertura
+                )
             if es_reautorizacion and autorizada:
                 porcentaje_envio = porcentaje_cobertura or estudio.obra_social.porcentaje_cobertura
 
