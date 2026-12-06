@@ -1,6 +1,6 @@
 # WORKFLOW: Escenario 39 – Consultar las cuotas de los pacientes
-**Versión**: 1.0
-**Fecha**: 2026-11-17
+**Versión**: 1.1
+**Fecha**: 2026-12-06
 **Autor**: Workflow Architect
 **Estado**: Approved
 **Implementa**: `.ai/3-Escenarios.md#Escenario-39`
@@ -60,8 +60,8 @@ El `Administrativo` ingresa al panel `"Cuotas de Pacientes"` o filtra cuotas en 
 ### STEP 1: Autenticación de rol `Administrativo` y validación de filtros
 **Actor**: `router` -> `service` (`economia_service.listar_cuotas_administracion`)
 **Action**:
-1. Verifica que `usuario_actual.rol == Rol.ADMINISTRATIVO` (otros roles como `Paciente` ajeno, `Transportista` o `Bioinformático` reciben `403 Forbidden`; el `Paciente` solo consulta sus propias cuotas vía Escenario 38).
-2. Valida parámetros de consulta: `estado` (dentro de `EstadoCuota`), `paciente_id`, `dni`, `estudio_id`, `fecha_desde`, `fecha_hasta`, `pagina` (`>= 1`), `limite` (`1..100`).
+1. Ambos endpoints (`/administracion/cuotas` y `/pacientes/{paciente_id}/cuotas`) usan `@requiere_sesion(roles=[Rol.ADMINISTRATIVO], codigo_rol_denegado="FORBIDDEN_ROLE")`. El rol se verifica **antes** que la existencia del `Paciente`: cualquier otro rol recibe `403` aunque el `paciente_id` no exista (evita enumerar pacientes). El `Paciente` solo consulta sus propias cuotas vía Escenario 38.
+2. Valida parámetros de consulta (cualquier otro parámetro se ignora): `estado` (dentro de `EstadoCuota`), `paciente_id` y `estudio_id` (enteros positivos), `dni` (solo dígitos, de 7 a 9, coincidencia **exacta**), `fecha_desde` / `fecha_hasta` (`YYYY-MM-DD`, con `fecha_desde <= fecha_hasta`), `pagina` (`>= 1`, por defecto 1), `limite` (`1..100`, por defecto 20).
 **Timeout**: `2s`
 **Input**: Query params de filtrado + `usuario_actual`.
 **Output on SUCCESS**: DTO de filtros validado -> `GO TO STEP 2`
@@ -72,7 +72,7 @@ El `Administrativo` ingresa al panel `"Cuotas de Pacientes"` o filtra cuotas en 
 **Observable states during this step**:
   - **Operator (`Administrativo`) sees**: Indicador `"Cargando cuotas de pacientes..."`.
   - **Database**: Sin lecturas aún.
-  - **Logs**: `[economia_service] STEP 1 consulta_cuotas_admin usuario_id=<uid> filtros=<f>`
+  - **Logs**: `[economia_service] STEP 1 consulta_cuotas_admin usuario_id=<uid> filtros=<f>` (el `dni` se registra enmascarado, p. ej. `***456`; nunca completo).
 
 ---
 
@@ -81,7 +81,7 @@ El `Administrativo` ingresa al panel `"Cuotas de Pacientes"` o filtra cuotas en 
 **Action**:
 1. Consulta `cuotas` haciendo `JOIN` con `pagos`, `presupuestos`, `estudios`, `pacientes` y `usuarios`, aplicando los filtros solicitados y ordenando por `Cuota.fecha_vencimiento ASC, Cuota.id ASC`.
 2. Calcula los totales agregados sobre el conjunto filtrado: `total_pagado_usd`, `total_pendiente_usd`, `total_vencido_usd`, `cantidad_cuotas_vencidas`.
-3. Serializa cada cuota con: `cuota_id`, `pago_id`, `estudio_id`, `paciente` (`id`, `dni`, `nombre`, `apellido`), `numero_cuota`, `cantidad_cuotas`, `monto_usd`, `fecha_vencimiento`, `estado`, `pagada_en`, `mp_preference_id`, `mp_payment_id`, `mp_status_detail`, `pago_anulado`.
+3. Serializa cada cuota con una **lista blanca explícita** (nunca se vuelca el modelo ni sus relaciones): `cuota_id`, `pago_id`, `estudio_id`, `paciente` (`id`, `dni`, `nombre`, `apellido`), `numero_cuota`, `cantidad_cuotas`, `monto_usd`, `fecha_vencimiento`, `estado`, `pagada_en`, `mp_preference_id`, `mp_payment_id`, `pago_anulado`. **No** se incluye `mp_status_detail` ni ningún dato clínico.
 **Timeout**: `4s`
 **Input**: `FiltrosCuotasDTO`
 **Output on SUCCESS**: `{ cuotas: [...], paginacion: {...}, resumen: {...} }` -> `return 200 OK` -> `WORKFLOW COMPLETE`
@@ -154,7 +154,9 @@ El `Administrativo` ingresa al panel `"Cuotas de Pacientes"` o filtra cuotas en 
   }
 }
 ```
-**Failure response** (`403` / `400` / `503`): `{"ok": false, "error": "...", "code": "FORBIDDEN_ROLE", "retryable": false}`
+**Headers**: `Cache-Control: private, no-store` (datos financieros con PII: no deben quedar en caché del navegador ni de proxies).
+**Failure response** (`400 FILTROS_INVALIDOS` / `403 FORBIDDEN_ROLE` / `404 PACIENTE_NO_ENCONTRADO` solo para el `Administrativo` en la ruta por paciente / `503` reintentable): `{"ok": false, "error": "...", "code": "FORBIDDEN_ROLE", "retryable": false}`
+**Campos excluidos**: `mp_status_detail` (motivo del rechazo de la tarjeta; dato financiero sensible, no hace falta para conciliar) y cualquier dato clínico del `Estudio`.
 
 ---
 
@@ -180,6 +182,9 @@ El `Administrativo` ingresa al panel `"Cuotas de Pacientes"` o filtra cuotas en 
 | **TC-02: Filtrado por estado `vencida` y por `paciente_id`** | `GET /api/v1/administracion/cuotas?estado=vencida&paciente_id=42`. | Retorna únicamente las cuotas vencidas del paciente 42 y calcula totales filtrados. |
 | **TC-03: Rechazo para roles no administrativos** | `GET /api/v1/administracion/cuotas` invocado por un `Paciente`, `Médico` o `Transportista`. | Retorna `403 Forbidden` (`FORBIDDEN_ROLE`). |
 | **TC-04: Consulta por paciente inexistente** | `GET /api/v1/pacientes/99999/cuotas` por un `Administrativo`. | Retorna `404 Not Found` (`PACIENTE_NO_ENCONTRADO`). |
+| **TC-05: Filtros inválidos** | `?estado=foo`, `?limite=101`, `?dni=12ab`, `?fecha_desde=2026-12-10&fecha_hasta=2026-12-01` o `?paciente_id=-1`. | `400 Bad Request` (`FILTROS_INVALIDOS`) en cada caso; no se consulta la base. |
+| **TC-06: Ruta por paciente protegida** | `GET /api/v1/pacientes/{id}/cuotas` invocado por un `Paciente` (con su propio id y con un id inexistente). | `403 Forbidden` (`FORBIDDEN_ROLE`) en ambos casos: nunca `404`, para no revelar qué pacientes existen. |
+| **TC-07: Minimización y caché** | `GET /api/v1/administracion/cuotas` por un `Administrativo`. | Ningún ítem contiene `mp_status_detail` ni datos clínicos (síntomas, historia clínica, variantes); la respuesta lleva `Cache-Control: private, no-store`. |
 
 ---
 
@@ -198,3 +203,4 @@ El `Administrativo` ingresa al panel `"Cuotas de Pacientes"` o filtra cuotas en 
 | Date | Finding | Action taken |
 |---|---|---|
 | 2026-11-17 | Especificación creada para visibilidad administrativa de cuotas de pacientes (Req. 3). | Marcada como `Approved`. |
+| 2026-12-06 | Revisión AppSec previa a implementar: control de acceso en las 2 rutas (rol antes que existencia), validación estricta de filtros, lista blanca de campos sin `mp_status_detail`, `Cache-Control: no-store`, DNI enmascarado en logs y TC-05 a TC-07. | Actualizada a v1.1. |
