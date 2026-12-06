@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+    descargarPdfDemandaRequest,
     listarPendientesAutorizacionRequest,
     registrarAutorizacionRequest,
 } from "../api/autorizaciones";
@@ -8,7 +9,9 @@ const MENSAJES_ERROR = {
     ESTADO_ESTUDIO_INVALIDO:
         "El estudio ya no está en Pendiente de autorización (otro administrativo pudo haberlo resuelto). Actualizamos la lista.",
     ESTUDIO_NO_ENCONTRADO: "El estudio ya no existe. Actualizamos la lista.",
-    DATOS_AUTORIZACION_INVALIDOS: "El estudio no tiene presupuesto u obra social asociada, o el resultado es inválido.",
+    DATOS_AUTORIZACION_INVALIDOS:
+        "Datos inválidos: falta presupuesto u obra social, el porcentaje está fuera de rango o la demanda no corresponde a la autorización pendiente.",
+    DEMANDA_NO_ENCONTRADA: "El PDF de la demanda no está disponible.",
     CUPON_NO_VIGENTE: "El cupón no existe, pertenece a otro paciente o no está vigente.",
     CUPONES_API_UNAVAILABLE: "El servicio de cupones no responde. No se registró nada; podés reintentar.",
     DB_ERROR: "Hubo un problema temporal al guardar. No se registró nada; podés reintentar.",
@@ -56,6 +59,7 @@ function formularioInicial(estudio) {
         resultado: "autorizada",
         motivoRechazo: "",
         codigoCupon: "",
+        porcentajeCobertura: estudio?.obra_social?.porcentaje_cobertura ?? "",
     };
 }
 
@@ -73,6 +77,7 @@ export default function AutorizacionesAdminPage({ sesion }) {
     const [enviando, setEnviando] = useState(false);
     const [error, setError] = useState(null);
     const [resultadoExito, setResultadoExito] = useState(null);
+    const [descargandoPdf, setDescargandoPdf] = useState(false);
 
     const aplicarEstudios = useCallback((lista) => {
         const items = Array.isArray(lista) ? lista : [];
@@ -158,6 +163,31 @@ export default function AutorizacionesAdminPage({ sesion }) {
         recargarLista("");
     }
 
+    async function handleDescargarPdf() {
+        if (!estudioActivo?.demanda_id || descargandoPdf) return;
+        limpiarMensajes();
+        setDescargandoPdf(true);
+        try {
+            const blob = await descargarPdfDemandaRequest({
+                token,
+                estudioId: estudioActivo.estudio_id,
+                demandaId: estudioActivo.demanda_id,
+            });
+            const url = URL.createObjectURL(blob);
+            const enlace = document.createElement("a");
+            enlace.href = url;
+            enlace.download = `demanda_estudio_${estudioActivo.estudio_id}.pdf`;
+            document.body.appendChild(enlace);
+            enlace.click();
+            enlace.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+        } catch (err) {
+            setError({ code: err.code, mensaje: MENSAJES_ERROR[err.code] || err.message, reintentable: false });
+        } finally {
+            setDescargandoPdf(false);
+        }
+    }
+
     async function handleRegistrar() {
         if (!estudioActivo) return;
         limpiarMensajes();
@@ -169,6 +199,8 @@ export default function AutorizacionesAdminPage({ sesion }) {
                 resultado: formActual.resultado,
                 motivoRechazo: formActual.motivoRechazo,
                 codigoCupon: formActual.codigoCupon,
+                demandaId: estudioActivo.demanda_id ?? null,
+                porcentajeCobertura: formActual.porcentajeCobertura,
             });
             setResultadoExito({
                 ...resp,
@@ -196,6 +228,13 @@ export default function AutorizacionesAdminPage({ sesion }) {
     const faltaMotivo = !esAutorizada && formActual.motivoRechazo.trim().length < 3;
     const errorCupon = error?.code === "CUPON_NO_VIGENTE" ? error.mensaje : "";
     const errorGeneral = error && !errorCupon ? error : null;
+    const esReautorizacion = Boolean(estudioActivo?.demanda_id);
+    const textoPorcentaje = String(formActual.porcentajeCobertura ?? "").trim();
+    const porcentajeInvalido =
+        esAutorizada &&
+        esReautorizacion &&
+        textoPorcentaje !== "" &&
+        (!/^\d{1,3}(\.\d{1,2})?$/.test(textoPorcentaje) || Number(textoPorcentaje) > 100);
 
     return (
         <div className="space-y-6">
@@ -297,8 +336,8 @@ export default function AutorizacionesAdminPage({ sesion }) {
                     }`}
                 >
                     <p className="text-sm font-semibold">
-                        Autorización registrada: Estudio #{resultadoExito.estudio_id} ahora en estado{" "}
-                        {resultadoExito.estado_estudio}
+                        {resultadoExito.demanda_id ? "Reautorización registrada" : "Autorización registrada"}: Estudio #
+                        {resultadoExito.estudio_id} ahora en estado {resultadoExito.estado_estudio}
                     </p>
                     <p className="mt-1">
                         {resultadoExito.paciente_nombre}
@@ -344,6 +383,7 @@ export default function AutorizacionesAdminPage({ sesion }) {
                                         <button
                                             type="button"
                                             aria-pressed={seleccionado}
+                                            disabled={enviando}
                                             onClick={() => {
                                                 setSeleccionadoId(est.estudio_id);
                                                 setConfirmando(false);
@@ -360,6 +400,11 @@ export default function AutorizacionesAdminPage({ sesion }) {
                                                     Estudio #{est.estudio_id}
                                                 </span>
                                                 <div className="flex items-center gap-1.5">
+                                                    {est.demanda_id && (
+                                                        <span className="rounded-full border border-violet-200 bg-violet-50 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-violet-700">
+                                                            Reautorización
+                                                        </span>
+                                                    )}
                                                     {est.es_pompe_urgente && (
                                                         <span className="rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-red-700">
                                                             Pompe urgente
@@ -403,7 +448,7 @@ export default function AutorizacionesAdminPage({ sesion }) {
                             Seleccioná un estudio de la lista para registrar lo que respondió la obra social.
                         </div>
                     ) : (
-                        <div className="space-y-5">
+                        <fieldset disabled={enviando} className="min-w-0 space-y-5 disabled:opacity-70">
                             <dl className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200/80 bg-[#F8FAFC] p-4 text-xs sm:grid-cols-2">
                                 <div>
                                     <dt className="text-[11px] font-medium text-slate-500">Paciente</dt>
@@ -436,7 +481,22 @@ export default function AutorizacionesAdminPage({ sesion }) {
                                     </dd>
                                 </div>
                             </dl>
-
+                            {esReautorizacion && (
+                                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-violet-200 bg-violet-50 p-3.5 text-xs text-violet-950">
+                                    <span>
+                                        <strong>Reautorización por demanda judicial #{estudioActivo.demanda_id}.</strong>{" "}
+                                        La obra social había rechazado el estudio y el paciente presentó un fallo favorable.
+                                    </span>
+                                    <button
+                                        type="button"
+                                        onClick={handleDescargarPdf}
+                                        disabled={descargandoPdf}
+                                        className="rounded-lg border border-violet-300 bg-white px-3 py-1.5 font-semibold text-violet-800 hover:bg-violet-100 disabled:opacity-50"
+                                    >
+                                        {descargandoPdf ? "Descargando..." : "Ver PDF de la demanda"}
+                                    </button>
+                                </div>
+                            )}
                             <fieldset>
                                 <legend className="mb-2 text-xs font-medium text-slate-700">
                                     ¿Qué respondió la obra social?
@@ -524,17 +584,45 @@ export default function AutorizacionesAdminPage({ sesion }) {
                                     )}
                                 </div>
                             )}
+                            {esAutorizada && esReautorizacion && (
+                                <div>
+                                    <label htmlFor="autorizacion-porcentaje" className="mb-1 block text-xs font-medium text-slate-700">
+                                        Porcentaje de cobertura fijado ante la demanda
+                                    </label>
+                                    <input
+                                        id="autorizacion-porcentaje"
+                                        type="text"
+                                        inputMode="decimal"
+                                        maxLength={6}
+                                        value={formActual.porcentajeCobertura}
+                                        onChange={(e) => cambiarCampo("porcentajeCobertura", e.target.value.replace(",", "."))}
+                                        aria-invalid={porcentajeInvalido ? "true" : undefined}
+                                        aria-describedby="autorizacion-porcentaje-ayuda"
+                                        className={`${INPUT} ${porcentajeInvalido ? INPUT_ERROR : INPUT_OK}`}
+                                    />
+                                    <p
+                                        id="autorizacion-porcentaje-ayuda"
+                                        className={`mt-1 text-[11px] ${porcentajeInvalido ? "font-medium text-red-600" : "text-slate-500"}`}
+                                    >
+                                        {porcentajeInvalido
+                                            ? "Tiene que ser un número entre 0 y 100 (hasta 2 decimales)."
+                                            : `Por defecto, el de la obra social (${estudioActivo.obra_social?.porcentaje_cobertura ?? "-"}%). Cambialo solo si la obra social fijó otro.`}
+                                    </p>
+                                </div>
+                            )}
 
                             <div className="border-t border-slate-100 pt-3">
                                 {enviando ? (
                                     <p role="status" aria-live="polite" className="text-right text-xs font-medium text-slate-600">
-                                        Registrando resolución de la obra social...
+                                        {esReautorizacion
+                                            ? "Registrando resolución de la reautorización..."
+                                            : "Registrando resolución de la obra social..."}
                                     </p>
                                 ) : !confirmando ? (
                                     <div className="flex justify-end">
                                         <button
                                             type="button"
-                                            disabled={faltaMotivo}
+                                            disabled={faltaMotivo || porcentajeInvalido}
                                             onClick={() => {
                                                 limpiarMensajes();
                                                 setConfirmando(true);
@@ -549,11 +637,11 @@ export default function AutorizacionesAdminPage({ sesion }) {
                                         <span className="font-medium">
                                             ¿Confirmás que la obra social{" "}
                                             <strong>{esAutorizada ? "AUTORIZÓ" : "RECHAZÓ"}</strong> el Estudio #
-                                            {estudioActivo.estudio_id}? No se puede deshacer.
+                                            {estudioActivo.estudio_id}
+                                            {esReautorizacion ? " (reautorización por demanda)" : ""}? No se puede deshacer.
                                         </span>
                                         <div className="flex items-center gap-2">
-                                            <button
-                                                type="button"
+                                            <button                                                type="button"
                                                 onClick={() => setConfirmando(false)}
                                                 className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
                                             >
@@ -570,7 +658,7 @@ export default function AutorizacionesAdminPage({ sesion }) {
                                     </div>
                                 )}
                             </div>
-                        </div>
+                        </fieldset>
                     )}
                 </section>
             </div>

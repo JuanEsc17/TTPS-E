@@ -43,6 +43,13 @@ function formatearSoloFecha(isoDate) {
     return partes.length === 3 ? `${partes[2]}/${partes[1]}/${partes[0]}` : isoDate;
 }
 
+// Texto del botón según la etapa: solo en Creado hay algo para pagar
+const TEXTO_BOTON_PAGO = {
+    Creado: "Pagar estudio",
+    "Pendiente de autorizacion": "Ver trámite con la obra social",
+    Rechazado: "Cargar demanda judicial",
+};
+
 export default function EstudiosResultadosPage({ sesion }) {
     const token = sesion?.access_token;
     const rol = sesion?.usuario?.rol;
@@ -463,12 +470,12 @@ export default function EstudiosResultadosPage({ sesion }) {
                                                         </Link>
                                                     )}
                                                 </>
-                                            ) : esPaciente && ["Creado", "Pendiente de autorizacion", "Rechazado"].includes(est.estado) ? (
+                                            ) : esPaciente && TEXTO_BOTON_PAGO[est.estado] ? (
                                                 <Link
                                                     to={`/paciente/estudios/${est.estudio_id}/pago`}
                                                     className="rounded-xl bg-[#0B4F8A] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[#093E6D] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B4F8A] focus-visible:ring-offset-1"
                                                 >
-                                                    Pagar estudio
+                                                    {TEXTO_BOTON_PAGO[est.estado]}
                                                 </Link>
                                             ) : est.cantidad_analisis > 1 ? (
                                                 <Link

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { iniciarPagoRequest, obtenerResumenPagoRequest, pagarCuotaRequest } from "../api/pagos";
 import { listarMisCuponesRequest } from "../api/cupones";
-import { buscarObrasSocialesRequest, seleccionarObraSocialRequest } from "../api/autorizaciones";
+import { buscarObrasSocialesRequest, cargarDemandaRequest, seleccionarObraSocialRequest } from "../api/autorizaciones";
 
 const OPCIONES_CUOTAS_SUGERIDAS = [1, 3, 6, 12];
 const ESTADOS_CONFIRMADOS = ["pagado", "parcial"];
@@ -46,6 +46,7 @@ const TRAMITE_OBRA_SOCIAL = {
         tono: "amber",
         titulo: "Tu obra social rechazó el estudio",
         texto: "Podés presentar una demanda y cargar la decisión judicial favorable (PDF) para pedir la reautorización.",
+        conDemanda: true,
     },
 };
 
@@ -150,6 +151,94 @@ function opcionesCuotas(maximo) {
     return opciones;
 }
 
+// Escenario 05: límite de la API de obras sociales (el backend lo vuelve a validar)
+const MAX_BYTES_DEMANDA = 5 * 1024 * 1024;
+
+const MENSAJES_DEMANDA = {
+    PDF_DEMANDA_INVALIDO: "El archivo no es un PDF válido o supera los 5 MB.",
+    ESTADO_ESTUDIO_INVALIDO: "El estudio ya no está Rechazado (puede que ya hayas cargado la demanda). Actualizamos la pantalla.",
+    DATOS_AUTORIZACION_INVALIDOS: "Este estudio no tiene una solicitud previa en la obra social para reautorizar.",
+    OBRAS_SOCIALES_API_UNAVAILABLE: "La obra social no responde. No se guardó nada; podés reintentar.",
+    ERROR_ALMACENAMIENTO: "No pudimos guardar el archivo. No se guardó nada; podés reintentar.",
+    DB_ERROR: "Hubo un problema temporal. No se guardó nada; podés reintentar.",
+};
+
+// Validación rápida en el navegador; la real (magic bytes %PDF-) la hace el backend
+function validarPdf(archivo) {
+    if (!archivo) return "Elegí el PDF con la decisión judicial.";
+    const pareceraPdf = archivo.type === "application/pdf" || /\.pdf$/i.test(archivo.name);
+    if (!pareceraPdf) return "El archivo tiene que ser un PDF.";
+    if (archivo.size === 0) return "El archivo está vacío.";
+    if (archivo.size > MAX_BYTES_DEMANDA) return "El archivo supera el máximo de 5 MB.";
+    return "";
+}
+
+function FormularioDemanda({ token, estudioId, onCargada, onDesactualizado }) {
+    const [archivo, setArchivo] = useState(null);
+    const [enviando, setEnviando] = useState(false);
+    const [error, setError] = useState("");
+
+    function handleElegirArchivo(e) {
+        const elegido = e.target.files?.[0] || null;
+        setArchivo(elegido);
+        setError(elegido ? validarPdf(elegido) : "");
+    }
+
+    async function handleSubmit(e) {
+        e.preventDefault();
+        if (enviando) return;
+        const problema = validarPdf(archivo);
+        if (problema) {
+            setError(problema);
+            return;
+        }
+        setEnviando(true);
+        setError("");
+        try {
+            await cargarDemandaRequest({ token, estudioId, archivo });
+            onCargada();
+        } catch (err) {
+            setError(MENSAJES_DEMANDA[err.code] || err.message || "No se pudo cargar la demanda.");
+            if (err.code === "ESTADO_ESTUDIO_INVALIDO") onDesactualizado();
+        } finally {
+            setEnviando(false);
+        }
+    }
+
+    return (
+        <form onSubmit={handleSubmit} noValidate className="mt-5 space-y-3 border-t border-amber-100 pt-4">
+            <div>
+                <label htmlFor="demanda-pdf" className="mb-1.5 block text-xs font-medium text-slate-700">
+                    Decisión judicial favorable (PDF, máximo 5 MB)
+                </label>
+                <input
+                    id="demanda-pdf"
+                    type="file"
+                    accept="application/pdf,.pdf"
+                    onChange={handleElegirArchivo}
+                    disabled={enviando}
+                    aria-invalid={error ? "true" : undefined}
+                    aria-describedby={error ? "demanda-pdf-error" : "demanda-pdf-ayuda"}
+                    className="block w-full text-xs text-slate-700 file:mr-3 file:rounded-lg file:border-0 file:bg-[#0B4F8A] file:px-3 file:py-2 file:text-xs file:font-semibold file:text-white hover:file:bg-[#093E6D]"
+                />
+                {error ? (
+                    <p id="demanda-pdf-error" role="alert" className="mt-1 text-[11px] font-medium text-red-600">
+                        {error}
+                    </p>
+                ) : (
+                    <p id="demanda-pdf-ayuda" className="mt-1 text-[11px] text-slate-500">
+                        La presentamos ante tu obra social y el estudio vuelve a Pendiente de autorización.
+                    </p>
+                )}
+            </div>
+            <button type="submit" disabled={enviando || !archivo || Boolean(error)} className={BOTON_PRIMARIO}>
+                {enviando ? "Subiendo fallo judicial en PDF…" : "Cargar demanda judicial (PDF)"}
+            </button>
+            <p role="status" className="sr-only">{enviando ? "Subiendo fallo judicial en PDF" : ""}</p>
+        </form>
+    );
+}
+
 export default function PagarEstudioPage({ sesion }) {
     const token = sesion?.access_token;
     const esPaciente = sesion?.usuario?.rol === "paciente";
@@ -171,6 +260,7 @@ export default function PagarEstudioPage({ sesion }) {
     const [obraSocialElegida, setObraSocialElegida] = useState(null);
     const [enviandoOs, setEnviandoOs] = useState(false);
     const [errorOs, setErrorOs] = useState("");
+    const [avisoDemanda, setAvisoDemanda] = useState(false);
 
     useEffect(() => {
         if (!token || !esPaciente) return;
@@ -244,6 +334,7 @@ export default function PagarEstudioPage({ sesion }) {
 
     const cargando = Boolean(token) && carga.recargaId !== recargaId;
     const resumen = carga.recargaId === recargaId ? carga.resumen : null;
+    const enTramiteOs = Boolean(resumen && TRAMITE_OBRA_SOCIAL[resumen.estado_estudio]);
     const errorCarga = carga.recargaId === recargaId ? carga.error : "";
     const errorCupon = errorEnvio?.code === "CUPON_INVALIDO_O_VENCIDO" ? errorEnvio.mensaje : "";
     const errorGeneral = errorEnvio && !errorCupon ? errorEnvio.mensaje : "";
@@ -400,10 +491,29 @@ export default function PagarEstudioPage({ sesion }) {
         if (tramite) {
             return (
                 <Tarjeta tono={tramite.tono}>
+                    {avisoDemanda && resumen.estado_estudio === "Pendiente de autorizacion" && (
+                        <p role="status" className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800">
+                            Demanda judicial cargada correctamente. Tu estudio volvió al estado Pendiente de autorización.
+                        </p>
+                    )}
                     <h2 className="text-base font-semibold text-slate-900">{tramite.titulo}</h2>
                     <p className="mt-1 text-sm text-slate-600">{tramite.texto}</p>
                     {tramite.conTurno && (
                         <Link to={rutaTurno} className={`${BOTON_PRIMARIO} mt-4`}>Sacar turno de extracción</Link>
+                    )}
+                    {tramite.conDemanda && (
+                        <FormularioDemanda
+                            token={token}
+                            estudioId={estudioId}
+                            onCargada={() => {
+                                setAvisoDemanda(true);
+                                setRecargaId((id) => id + 1);
+                            }}
+                            onDesactualizado={() => {
+                                setAvisoDemanda(true);
+                                setRecargaId((id) => id + 1);
+                            }}
+                        />
                     )}
                 </Tarjeta>
             );
@@ -676,13 +786,15 @@ export default function PagarEstudioPage({ sesion }) {
         <div className="space-y-6">
             <div>
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-[#0B4F8A]">
-                    Mis estudios · Pago
+                    Mis estudios · {enTramiteOs ? "Obra social" : "Pago"}
                 </p>
                 <h1 className="font-titulo mt-1 text-2xl font-semibold text-slate-900 sm:text-3xl">
-                    Pagar Estudio #{estudioId}
+                    {enTramiteOs ? "Estudio" : "Pagar Estudio"} #{estudioId}
                 </h1>
                 <p className="mt-1 text-sm text-slate-600">
-                    Elegí si pagás en un solo pago o en cuotas con MercadoPago.
+                    {enTramiteOs
+                        ? "Seguí el trámite con tu obra social."
+                        : "Elegí si pagás en un solo pago o en cuotas con MercadoPago."}
                 </p>
             </div>
             {renderContenido()}
