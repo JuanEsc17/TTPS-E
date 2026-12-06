@@ -286,6 +286,7 @@ class EconomiaRepo:
         return db.session.get(Demanda, demanda_id)
 
 
+
     @staticmethod
     def guardar_cambios() -> None:
         db.session.commit()
@@ -294,3 +295,58 @@ class EconomiaRepo:
     def deshacer_cambios() -> None:
         db.session.rollback()
 
+    # ================================================================== Escenario 39
+    @staticmethod
+    def _filtrar_cuotas(stmt, filtros: dict):
+        """Joins y WHERE comunes al listado y al resumen, así los dos cuentan el mismo conjunto."""
+        stmt = (
+            stmt.join(Cuota.pago)
+            .join(Pago.presupuesto)
+            .join(Presupuesto.estudio)
+            .join(Estudio.paciente)
+        )
+        if filtros.get("estado") is not None:
+            stmt = stmt.where(Cuota.estado == filtros["estado"])
+        if filtros.get("paciente_id") is not None:
+            stmt = stmt.where(Estudio.paciente_id == filtros["paciente_id"])
+        if filtros.get("estudio_id") is not None:
+            stmt = stmt.where(Estudio.id == filtros["estudio_id"])
+        if filtros.get("dni"):
+            stmt = stmt.where(Paciente.dni == filtros["dni"])
+        if filtros.get("fecha_desde"):
+            stmt = stmt.where(Cuota.fecha_vencimiento >= filtros["fecha_desde"])
+        if filtros.get("fecha_hasta"):
+            stmt = stmt.where(Cuota.fecha_vencimiento <= filtros["fecha_hasta"])
+        return stmt
+
+    @staticmethod
+    def listar_cuotas_administracion(filtros: dict) -> tuple[list[Cuota], int]:
+        """Página de cuotas (con paciente y usuario precargados) y el total sin paginar."""
+        base = EconomiaRepo._filtrar_cuotas(select(Cuota), filtros)
+        total = db.session.scalar(select(func.count()).select_from(base.subquery())) or 0
+        stmt = (
+            base.options(
+                contains_eager(Cuota.pago)
+                .contains_eager(Pago.presupuesto)
+                .contains_eager(Presupuesto.estudio)
+                .contains_eager(Estudio.paciente)
+                .joinedload(Paciente.usuario)
+            )
+            .order_by(Cuota.fecha_vencimiento.asc(), Cuota.id.asc())
+            .limit(filtros["limite"])
+            .offset((filtros["pagina"] - 1) * filtros["limite"])
+        )
+        return list(db.session.scalars(stmt).all()), total
+
+    @staticmethod
+    def resumen_cuotas_administracion(filtros: dict) -> dict[EstadoCuota, tuple[Decimal, int]]:
+        """Suma de montos y cantidad de cuotas por estado, sobre todo el conjunto filtrado (sin paginar)."""
+        stmt = EconomiaRepo._filtrar_cuotas(
+            select(Cuota.estado, func.coalesce(func.sum(Cuota.monto_usd), 0), func.count(Cuota.id)),
+            filtros,
+        ).group_by(Cuota.estado)
+        return {estado: (Decimal(monto), cantidad) for estado, monto, cantidad in db.session.execute(stmt).all()}
+
+    @staticmethod
+    def existe_paciente(paciente_id: int) -> bool:
+        return db.session.get(Paciente, paciente_id) is not None
