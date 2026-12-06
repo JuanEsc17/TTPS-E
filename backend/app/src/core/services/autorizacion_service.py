@@ -233,6 +233,7 @@ class AutorizacionService:
         codigo_cupon: str | None = None,
         demanda_id: int | None = None,
         porcentaje_cobertura: Decimal | None = None,
+        cupon_canjeado_id: int | None = None
     ) -> dict[str, Any]:
         """Escenario 04: el Administrativo carga la decision de la obra social."""
         autorizada = resultado == ResultadoAutorizacion.AUTORIZADA
@@ -332,6 +333,7 @@ class AutorizacionService:
                     monto_usd=monto,
                     cupon_id=cupon.id if cupon else None,
                     descuento_cupon_usd=descuento,
+                    cupon_canjeado_id = cupon.id
                     cobertura_obra_social_usd=cobertura,
                     anulado=False,
                 )
@@ -352,7 +354,11 @@ class AutorizacionService:
         except ErrorDominio:
             EconomiaRepo.deshacer_cambios()
             raise
+        
         except SQLAlchemyError as exc:
+            if cupon_canjeado_id is not None:
+                logger.critical("[autorizacion_service] VOUCHER_DESYNC_ALERT estudio_id=%s cupon_id=%s "
+                                "canjeado en la API pero el commit fallo", estudio_id, cupon_canjeado_id)
             EconomiaRepo.deshacer_cambios()
             logger.error("[autorizacion_service] ABORT_CLEANUP db_error estudio_id=%s: %s",
                          estudio_id, type(exc).__name__)
