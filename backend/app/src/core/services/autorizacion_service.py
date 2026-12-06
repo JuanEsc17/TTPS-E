@@ -187,7 +187,9 @@ class AutorizacionService:
         raise _cupones_caida()
 
     @staticmethod
-    def _enviar_mail_autorizacion(estudio: Estudio, autorizada: bool, mensaje: str) -> bool:
+    def _enviar_mail_autorizacion(
+        estudio: Estudio, autorizacion: Autorizacion, autorizada: bool, mensaje: str
+    ) -> bool:
         """STEP 4: mail no bloqueante. Si falla, el aviso MAIL queda enviado=False para reintento."""
         cliente = EconomiaService._resolver_cliente("EMAIL_CLIENT", EmailClient)
         u_pac = estudio.paciente.usuario
@@ -212,7 +214,7 @@ class AutorizacionService:
                 mensaje=cuerpo,
                 destinatarios=[u_pac.email],
                 referencia=f"AUTORIZACION-{estudio.id}",
-                idempotency_key=f"autorizacion-{estudio.id}-{estudio.estado.value}",
+                idempotency_key=f"autorizacion-{autorizacion.id}",
             )
             return True
         except (ClienteError, OSError) as exc:
@@ -340,8 +342,7 @@ class AutorizacionService:
                 mensaje += f" Motivo informado por la obra social: {motivo_rechazo}"
             usuario_paciente_id = estudio.paciente.usuario_id
             EconomiaRepo.crear_aviso(usuario_id=usuario_paciente_id, mensaje=mensaje, canal=CanalAviso.APP)
-            enviado = cls._enviar_mail_autorizacion(estudio, autorizada, mensaje)
-            EconomiaRepo.crear_aviso(usuario_id=usuario_paciente_id, mensaje=mensaje,
+            enviado = cls._enviar_mail_autorizacion(estudio, autorizacion, autorizada, mensaje)            EconomiaRepo.crear_aviso(usuario_id=usuario_paciente_id, mensaje=mensaje,
                                      canal=CanalAviso.MAIL, enviado=enviado)
 
             EconomiaRepo.guardar_cambios()
