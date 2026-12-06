@@ -14,9 +14,12 @@ from src.clients import ClienteError
 from src.clients.exceptions import ClienteValidacionError
 from src.core.models.enums import ResultadoAutorizacion
 from src.core.models.estudios import Estudio
-from src.core.services.excepciones import ErrorConflicto, ErrorServicioExterno
+from src.core.services.excepciones import ErrorConflicto, ErrorDominio, ErrorServicioExterno
 
 logger = logging.getLogger(__name__)
+
+ESTADOS_SIN_RESOLVER = ("pendiente", "demanda_en_curso")
+ESTADO_DEMANDA_EN_CURSO = "demanda_en_curso"
 
 
 def error_api_caida() -> ErrorServicioExterno:
@@ -93,18 +96,25 @@ def resolver_solicitud(
     solicitud_id: str,
     resultado: ResultadoAutorizacion,
     motivo_rechazo: str | None,
+    porcentaje: Decimal | None = None,
 ) -> Decimal | None:
-    """STEP 1.5: informa la decision a la API y devuelve el % que confirma (si autorizo)."""
+    """STEP 1.5 (Esc. 04) / STEP 4 (Esc. 05): informa la decision a la API y devuelve el % confirmado.
+
+    Una solicitud sin resolver esta en 'pendiente' (autorizacion inicial) o en 'demanda_en_curso'
+    (reautorizacion por demanda). En una demanda la API exige el porcentaje en el body.
+    """
     pedido = resultado.value  # "autorizada" | "rechazada": mismos valores que la API
     try:
         solicitud = cliente.consultar_solicitud(solicitud_id)
-        if solicitud.get("estado") == "pendiente":
+        if solicitud.get("estado") in ESTADOS_SIN_RESOLVER:
             urls = solicitud.get("urls_simulacion") or {}
             autorizar = resultado == ResultadoAutorizacion.AUTORIZADA
             url = urls.get("autorizar" if autorizar else "rechazar")
             if not url:
                 raise error_api_caida()
-            if autorizar:
+            if autorizar and porcentaje is not None:
+                cliente.simular_autorizacion(url, porcentaje=float(porcentaje))
+            elif autorizar:
                 cliente.simular_autorizacion(url)
             else:
                 cliente.simular_rechazo(url, motivo_rechazo or "")
@@ -123,3 +133,35 @@ def resolver_solicitud(
             codigo="RESULTADO_DISTINTO_EN_OBRA_SOCIAL",
         )
     return a_porcentaje(solicitud.get("porcentaje_cobertura"))
+
+def presentar_demanda(cliente: Any, solicitud_id: str, contenido: bytes) -> None:
+    """STEP 2.5 (Esc. 05): presenta el PDF en POST /solicitudes/{id}/demanda.
+
+    D1: si la API responde 409 y la solicitud esta en 'demanda_en_curso', la demanda ya habia
+    llegado en un intento anterior que fallo al guardarse localmente: se toma como presentada.
+    """
+    try:
+        cliente.presentar_demanda(solicitud_id, contenido, "demanda.pdf")
+        return
+    except ClienteValidacionError as exc:
+        if exc.codigo_http != 409:
+            raise ErrorDominio("La obra social rechazó el archivo de la demanda.",
+                               codigo="PDF_DEMANDA_INVALIDO", http_status=400) from exc
+        conflicto = exc
+    except (ClienteError, OSError) as exc:
+        logger.warning("[obra_social_service] API caida presentando demanda solicitud=%s: %s",
+                       solicitud_id, exc)
+        raise error_api_caida() from exc
+
+    try:
+        estado = cliente.consultar_solicitud(solicitud_id).get("estado")
+    except (ClienteError, OSError) as exc:
+        raise error_api_caida() from exc
+    if estado != ESTADO_DEMANDA_EN_CURSO:
+        raise ErrorConflicto(
+            f"La obra social tiene la solicitud en estado '{estado}'; no se puede presentar la demanda.",
+            codigo="RESULTADO_DISTINTO_EN_OBRA_SOCIAL",
+        ) from conflicto
+    logger.warning("[obra_social_service] STEP 2.5 conciliacion: demanda ya presente en API solicitud=%s",
+                   solicitud_id)
+

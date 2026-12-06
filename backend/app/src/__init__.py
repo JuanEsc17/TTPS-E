@@ -32,6 +32,8 @@ from .web.api.snomed import snomed_bp
 from .web.api.webhooks import webhooks_bp
 from .web.handlers.errors import registrar_manejadores_errores
 from .web.api.autorizaciones import autorizaciones_bp
+from .web.api.demandas import demandas_bp
+
 
 
 def _cargar_entorno(ruta_env: Path | None = None) -> None:
@@ -107,7 +109,9 @@ def create_app(config: dict | None = None) -> Flask:
     app.register_blueprint(cupones_bp)
     app.register_blueprint(pagos_bp)
     app.register_blueprint(cuotas_bp)
+    app.register_blueprint(demandas_bp)
     app.register_blueprint(webhooks_bp)
+    
 
     @app.cli.command("init-db")
     def init_db_cli() -> None:

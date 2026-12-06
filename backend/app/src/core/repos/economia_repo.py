@@ -12,6 +12,7 @@ from src.core.models.economia import (
     Autorizacion,
     Cuota,
     Cupon,
+    Demanda,
     ObraSocial,
     Pago,
     Presupuesto,
@@ -107,11 +108,14 @@ class EconomiaRepo:
         return presupuesto
 
     @staticmethod
-    def crear_autorizacion(*, estudio_id: int, solicitud_externa_id: str | None) -> Autorizacion:
+    def crear_autorizacion(
+        *, estudio_id: int, solicitud_externa_id: str | None, demanda_id: int | None = None
+    ) -> Autorizacion:
         autorizacion = Autorizacion(
             estudio_id=estudio_id,
             resultado=ResultadoAutorizacion.PENDIENTE,
             solicitud_externa_id=solicitud_externa_id,
+            demanda_id=demanda_id,
         )
         db.session.add(autorizacion)
         db.session.flush()
@@ -268,6 +272,19 @@ class EconomiaRepo:
             .with_for_update()
         )
         return db.session.scalars(stmt).first()
+
+    # ================================================================== Escenario 05
+    @staticmethod
+    def crear_demanda(*, estudio_id: int, pdf_path: str) -> Demanda:
+        demanda = Demanda(estudio_id=estudio_id, pdf_path=pdf_path)
+        db.session.add(demanda)
+        db.session.flush()
+        return demanda
+
+    @staticmethod
+    def obtener_demanda(demanda_id: int) -> Demanda | None:
+        return db.session.get(Demanda, demanda_id)
+
 
     @staticmethod
     def guardar_cambios() -> None:
