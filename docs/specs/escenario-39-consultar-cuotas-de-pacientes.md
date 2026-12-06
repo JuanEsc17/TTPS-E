@@ -36,7 +36,7 @@
 |---|---|
 | `Administrativo` | Sujeto LEL autorizado que consulta y filtra las cuotas de los pacientes. |
 | `router` (`administracion_cuotas_router`) | Expone `GET /api/v1/administracion/cuotas` y `GET /api/v1/pacientes/{paciente_id}/cuotas`. |
-| `service` (`economia_service`) | Valida `Rol.ADMINISTRATIVO`, aplica filtros y calcula agregados financieros. |
+| `service` (`cuotas_service`) | Aplica filtros, calcula agregados financieros y arma la respuesta con lista blanca (el rol lo valida el decorador del router). Separado de `economia_service` (flujo de pago) por ser una consulta de solo lectura. |
 | `repo` (`economia_repo`) | Ejecuta consultas optimizadas con `JOIN` e índice `idx_cuotas_estado_vencimiento` sobre `PostgreSQL`. |
 
 ---
@@ -58,10 +58,10 @@ El `Administrativo` ingresa al panel `"Cuotas de Pacientes"` o filtra cuotas en 
 ## Workflow Tree
 
 ### STEP 1: Autenticación de rol `Administrativo` y validación de filtros
-**Actor**: `router` -> `service` (`economia_service.listar_cuotas_administracion`)
+**Actor**: `router` -> `service` (`cuotas_service.listar_cuotas_administracion`)
 **Action**:
 1. Ambos endpoints (`/administracion/cuotas` y `/pacientes/{paciente_id}/cuotas`) usan `@requiere_sesion(roles=[Rol.ADMINISTRATIVO], codigo_rol_denegado="FORBIDDEN_ROLE")`. El rol se verifica **antes** que la existencia del `Paciente`: cualquier otro rol recibe `403` aunque el `paciente_id` no exista (evita enumerar pacientes). El `Paciente` solo consulta sus propias cuotas vía Escenario 38.
-2. Valida parámetros de consulta (cualquier otro parámetro se ignora): `estado` (dentro de `EstadoCuota`), `paciente_id` y `estudio_id` (enteros positivos), `dni` (solo dígitos, de 7 a 9, coincidencia **exacta**), `fecha_desde` / `fecha_hasta` (`YYYY-MM-DD`, con `fecha_desde <= fecha_hasta`), `pagina` (`>= 1`, por defecto 1), `limite` (`1..100`, por defecto 20).
+2. Valida parámetros de consulta (cualquier otro parámetro se ignora): `estado` (dentro de `EstadoCuota`), `paciente_id` y `estudio_id` (enteros positivos), `dni` (solo dígitos, de 7 a 10, coincidencia **exacta**), `fecha_desde` / `fecha_hasta` (`YYYY-MM-DD`, con `fecha_desde <= fecha_hasta`), `pagina` (`>= 1`, por defecto 1), `limite` (`1..100`, por defecto 20).
 **Timeout**: `2s`
 **Input**: Query params de filtrado + `usuario_actual`.
 **Output on SUCCESS**: DTO de filtros validado -> `GO TO STEP 2`
@@ -72,7 +72,7 @@ El `Administrativo` ingresa al panel `"Cuotas de Pacientes"` o filtra cuotas en 
 **Observable states during this step**:
   - **Operator (`Administrativo`) sees**: Indicador `"Cargando cuotas de pacientes..."`.
   - **Database**: Sin lecturas aún.
-  - **Logs**: `[economia_service] STEP 1 consulta_cuotas_admin usuario_id=<uid> filtros=<f>` (el `dni` se registra enmascarado, p. ej. `***456`; nunca completo).
+  - **Logs**: `[cuotas_service] STEP 1 consulta_cuotas_admin usuario_id=<uid> filtros=<f>` (el `dni` se registra enmascarado, p. ej. `***456`; nunca completo).
 
 ---
 
@@ -84,7 +84,7 @@ El `Administrativo` ingresa al panel `"Cuotas de Pacientes"` o filtra cuotas en 
 3. Serializa cada cuota con una **lista blanca explícita** (nunca se vuelca el modelo ni sus relaciones): `cuota_id`, `pago_id`, `estudio_id`, `paciente` (`id`, `dni`, `nombre`, `apellido`), `numero_cuota`, `cantidad_cuotas`, `monto_usd`, `fecha_vencimiento`, `estado`, `pagada_en`, `mp_preference_id`, `mp_payment_id`, `pago_anulado`. **No** se incluye `mp_status_detail` ni ningún dato clínico.
 **Timeout**: `4s`
 **Input**: `FiltrosCuotasDTO`
-**Output on SUCCESS**: `{ cuotas: [...], paginacion: {...}, resumen: {...} }` -> `return 200 OK` -> `WORKFLOW COMPLETE`
+**Output on SUCCESS**: `{ items: [...], paginacion: {...}, resumen: {...} }` -> `return 200 OK` -> `WORKFLOW COMPLETE`
 **Output on FAILURE**:
   - `FAILURE(not_found)`: Si se consultó `/pacientes/{paciente_id}/cuotas` y `paciente_id` no existe -> `return 404 Not Found` (`PACIENTE_NO_ENCONTRADO`).
   - `FAILURE(timeout)` / `FAILURE(db_error)`: Error en `PostgreSQL` -> reintenta 1 vez (`500ms`); si persiste -> `return 503 Service Unavailable`.
@@ -92,7 +92,7 @@ El `Administrativo` ingresa al panel `"Cuotas de Pacientes"` o filtra cuotas en 
 **Observable states during this step**:
   - **Operator (`Administrativo`) sees**: Tabla con todas las cuotas de los pacientes, etiquetas visuales por estado (`pagada`, `pendiente`, `vencida`, `rechazada`, `anulada`), tarjetas resumen de deuda vencida/pendiente y referencia de `MercadoPago`.
   - **Database**: Lecturas indexadas sobre `cuotas` (`idx_cuotas_estado_vencimiento`).
-  - **Logs**: `[economia_repo] STEP 2 consulta_cuotas_ok total=<n> vencidas=<v>`
+  - **Logs**: `[cuotas_service] STEP 2 consulta_cuotas_ok total=<n> vencidas=<v>`
 
 ---
 
@@ -203,4 +203,4 @@ El `Administrativo` ingresa al panel `"Cuotas de Pacientes"` o filtra cuotas en 
 | Date | Finding | Action taken |
 |---|---|---|
 | 2026-11-17 | Especificación creada para visibilidad administrativa de cuotas de pacientes (Req. 3). | Marcada como `Approved`. |
-| 2026-12-06 | Revisión AppSec previa a implementar: control de acceso en las 2 rutas (rol antes que existencia), validación estricta de filtros, lista blanca de campos sin `mp_status_detail`, `Cache-Control: no-store`, DNI enmascarado en logs y TC-05 a TC-07. | Actualizada a v1.1. |
+| 2026-12-06 | Revisión AppSec previa a implementar: control de acceso en las 2 rutas (rol antes que existencia), validación estricta de filtros, lista blanca de campos sin `mp_status_detail`, `Cache-Control: no-store`, DNI enmascarado en logs y TC-05 a TC-07. La lógica va en un `cuotas_service` propio (no en `economia_service`, que ya concentra el flujo de pago). | Actualizada a v1.1. |
