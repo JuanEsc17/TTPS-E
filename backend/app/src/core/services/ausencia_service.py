@@ -6,10 +6,11 @@ from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
 from src.clients import ClienteError
-from src.core.models.enums import EstadoEstudio
+from src.core.models.enums import EntidadAuditable, EstadoEstudio, TipoAccionAuditoria
 from src.core.models.estudios import Estudio
 from src.core.models.reglas import MAX_AUSENCIAS
 from src.core.repos.turno_repo import TurnoRepo
+from src.core.services import auditoria_service
 from src.core.services.formato_correo import asunto_correo, formatear_correo
 from src.core.services.turno_service import TurnoService
 
@@ -141,13 +142,45 @@ class AusenciaService:
 
         try:
             TurnoRepo.registrar_ausencia_turno(turno)
+            ausencias_anterior = estudio.ausencias
+            estado_anterior = estudio.estado
             estudio.ausencias += 1
 
             alcanzo_limite = estudio.ausencias >= MAX_AUSENCIAS
             pago_anulado_id: int | None = None
+            cambios_auditoria: dict[str, Any] = {
+                "ausencias": {"anterior": ausencias_anterior, "nuevo": estudio.ausencias},
+            }
             if alcanzo_limite:
                 pago_anulado_id = TurnoRepo.anular_pago_activo(estudio)
                 estudio.estado = EstadoEstudio.CREADO
+                cambios_auditoria["estado"] = {
+                    "anterior": estado_anterior.value,
+                    "nuevo": EstadoEstudio.CREADO.value,
+                }
+                if pago_anulado_id is not None:
+                    cambios_auditoria["pago_anulado_id"] = {
+                        "anterior": pago_anulado_id,
+                        "nuevo": None,
+                    }
+
+            auditoria_service.registrar_modificacion(
+                entidad_tipo=EntidadAuditable.ESTUDIO,
+                entidad_id=estudio.id,
+                accion=(
+                    TipoAccionAuditoria.CAMBIO_ESTADO
+                    if alcanzo_limite
+                    else TipoAccionAuditoria.MODIFICACION
+                ),
+                usuario_id=None,
+                origen="cron_sistema",
+                motivo=(
+                    f"Inasistencia #{estudio.ausencias} (limite {MAX_AUSENCIAS}): pago anulado y retorno a Creado"
+                    if alcanzo_limite
+                    else f"Inasistencia automatica #{estudio.ausencias} al Turno #{turno.id}"
+                ),
+                cambios=cambios_auditoria,
+            )
             pago_perdido = pago_anulado_id is not None
 
             cliente_email = TurnoService._resolver_email_client(email_client)

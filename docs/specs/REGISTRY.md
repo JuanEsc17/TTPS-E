@@ -51,7 +51,7 @@
 | 39 | Consultar las cuotas de los pacientes *(Nuevo - Req. 3)* | 1.0 | Approved | [escenario-39-consultar-cuotas-de-pacientes.md](./escenario-39-consultar-cuotas-de-pacientes.md) |
 | 40 | Autorizar médicos para ver la historia clínica *(Nuevo - Req. 2)* | 1.0 | Approved | [escenario-40-autorizar-medicos-a-ver-historia-clinica.md](./escenario-40-autorizar-medicos-a-ver-historia-clinica.md) |
 | 41 | Vincular y consultar estudios de familiares del familiograma *(Nuevo - Req. 4)* | 1.0 | Approved | [escenario-41-vincular-y-consultar-estudios-de-familiares.md](./escenario-41-vincular-y-consultar-estudios-de-familiares.md) |
-| 42 | Consultar el registro de modificaciones *(Nuevo - Req. 6)* | 1.0 | Approved | [escenario-42-consultar-registro-de-modificaciones.md](./escenario-42-consultar-registro-de-modificaciones.md) |
+| 42 | Consultar el registro de modificaciones *(Nuevo - Req. 6)* | 1.1 | Approved | [escenario-42-consultar-registro-de-modificaciones.md](./escenario-42-consultar-registro-de-modificaciones.md) |
 | 43 | Programar y notificar seguimiento anual por diagnóstico VUS *(Nuevo - Req. 7)* | 1.0 | Approved | [escenario-43-programar-seguimiento-anual-por-vus.md](./escenario-43-programar-seguimiento-anual-por-vus.md) |
 
 ---

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import {
     descargarCsvSampleSetRequest,
     listarSampleSetsRequest,
@@ -507,14 +507,22 @@ export default function SampleSetsAdminPage({ sesion }) {
                                             : "Lote sellado e inmutable: no admite agregar ni quitar muestras."}
                                     </p>
                                 </div>
-                                <span
-                                    className={`rounded-full border px-3 py-1 text-xs font-semibold ${ESTILO_ESTADO[sampleSetDetalle.estado] ||
-                                        "border-slate-200 bg-slate-100 text-slate-700"
-                                        }`}
-                                >
-                                    {ETIQUETA_ESTADO[sampleSetDetalle.estado] ||
-                                        sampleSetDetalle.estado}
-                                </span>
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <Link
+                                        to={`/auditoria/sample-sets/${sampleSetDetalle.id}`}
+                                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition hover:bg-slate-50 hover:text-[#0B4F8A]"
+                                    >
+                                        Auditoría
+                                    </Link>
+                                    <span
+                                        className={`rounded-full border px-3 py-1 text-xs font-semibold ${ESTILO_ESTADO[sampleSetDetalle.estado] ||
+                                            "border-slate-200 bg-slate-100 text-slate-700"
+                                            }`}
+                                    >
+                                        {ETIQUETA_ESTADO[sampleSetDetalle.estado] ||
+                                            sampleSetDetalle.estado}
+                                    </span>
+                                </div>
                             </div>
 
                             {sampleSetDetalle.es_pompe_urgente && (

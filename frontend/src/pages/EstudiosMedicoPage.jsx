@@ -212,6 +212,12 @@ export default function EstudiosMedicoPage({ sesion }) {
                                                     >
                                                         Ver vinculados
                                                     </button>
+                                                    <Link
+                                                        to={`/auditoria/estudios/${est.estudio_id}`}
+                                                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 transition hover:bg-slate-50 hover:text-[#0B4F8A]"
+                                                    >
+                                                        Auditoría
+                                                    </Link>
                                                 </div>
                                             </td>
                                         </tr>

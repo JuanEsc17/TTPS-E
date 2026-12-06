@@ -309,7 +309,18 @@ def test_tc03_cierre_automatico_al_decimo_auditoria_y_aviso_admin(app, client, s
             RegistroModificacion.accion == TipoAccionAuditoria.CAMBIO_ESTADO,
         )
     ).all()
-    assert len(regs_estudios) == 10
+    regs_llegada = [
+        r
+        for r in regs_estudios
+        if r.cambios.get("estado", {}).get("nuevo") == EstadoEstudio.EN_LAB_CENTRAL.value
+    ]
+    regs_cierre = [
+        r
+        for r in regs_estudios
+        if r.cambios.get("estado", {}).get("nuevo") == EstadoEstudio.EN_ESPERA_RETIRO.value
+    ]
+    assert len(regs_llegada) == 10
+    assert len(regs_cierre) == 10
 
 
 def test_tc04_y_tc05_particion_multiples_lotes_e_inmutabilidad(app, client, session):

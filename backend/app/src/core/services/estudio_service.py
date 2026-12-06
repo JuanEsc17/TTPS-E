@@ -305,6 +305,7 @@ def dar_de_alta_estudio(
         obra_social_id=obra_social_id,
         es_pompe_urgente=pompe_urgente,
         genes_con_origen=genes_con_origen,
+        usuario_actual_id=usuario_actual_id,
     )
 
     sincronizar_vinculos_familiares_por_paciente(

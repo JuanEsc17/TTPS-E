@@ -144,6 +144,12 @@ export default function PacientesMedicoPage({ sesion }) {
                                                     >
                                                         Familiares
                                                     </Link>
+                                                    <Link
+                                                        to={`/auditoria/pacientes/${p.paciente_id}`}
+                                                        className="font-semibold text-slate-500 hover:text-[#0B4F8A] hover:underline"
+                                                    >
+                                                        Auditoría
+                                                    </Link>
                                                 </div>
                                             </td>
                                         </tr>
