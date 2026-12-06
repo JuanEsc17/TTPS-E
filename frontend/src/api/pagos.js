@@ -42,3 +42,15 @@ export function listarCuotasEstudioRequest({ token, estudioId, signal }) {
 export function pagarCuotaRequest({ token, cuotaId }) {
     return requestPagos(`/api/v1/cuotas/${cuotaId}/pagar`, { token, method: "POST" });
 }
+
+// Escenario 39: el administrativo consulta las cuotas de todos los pacientes
+export function listarCuotasAdminRequest({ token, filtros = {}, pagina = 1, limite = 20, signal }) {
+    const params = new URLSearchParams();
+    for (const [clave, valor] of Object.entries(filtros)) {
+        const limpio = String(valor ?? "").trim();
+        if (limpio) params.set(clave, limpio);
+    }
+    params.set("pagina", String(pagina));
+    params.set("limite", String(limite));
+    return requestPagos(`/api/v1/administracion/cuotas?${params}`, { token, signal });
+}

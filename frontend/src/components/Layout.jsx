@@ -32,6 +32,7 @@ const MENU_POR_ROL = {
     ],
     administrativo: [
         { to: "/administracion/presupuestos", label: "Presupuestos" },
+        { to: "/administracion/cuotas", label: "Cuotas de pacientes" },
         { to: "/administracion/autorizaciones", label: "Autorizaciones" },
         { to: "/administracion/muestras", label: "Registro de muestras" },
         { to: "/administracion/sample-sets", label: "Sample sets" },

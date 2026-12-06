@@ -24,6 +24,7 @@ import RemuestreoAdminPage from "./pages/RemuestreoAdminPage";
 import SampleSetsAdminPage from "./pages/SampleSetsAdminPage";
 import PresupuestosAdminPage from "./pages/PresupuestosAdminPage";
 import AutorizacionesAdminPage from "./pages/AutorizacionesAdminPage";
+import CuotasAdminPage from "./pages/CuotasAdminPage";
 import EstudiosResultadosPage from "./pages/EstudiosResultadosPage";
 import MapaSeguimientoPage from "./pages/MapaSeguimientoPage";
 import ResultadoEstudioPage from "./pages/ResultadoEstudioPage";
@@ -184,6 +185,10 @@ export default function App() {
           <Route
             path="/administracion/autorizaciones"
             element={<AutorizacionesAdminPage sesion={sesion} />}
+          />
+          <Route
+            path="/administracion/cuotas"
+            element={<CuotasAdminPage sesion={sesion} />}
           />
           <Route path="/auditoria" element={<AuditoriaPage sesion={sesion} />} />
           <Route
