@@ -234,8 +234,10 @@ class EconomiaService:
                 idempotency_key=f"presupuesto-{presupuesto.id}",
             )
         except (ClienteError, OSError) as exc:
+            logger.error("[economia_service] mail de presupuesto fallido estudio_id=%s: %s",
+                         estudio.id, exc)
             raise ErrorDominio(
-                f"No se pudo enviar el correo del presupuesto al paciente: {exc!s}",
+                "No se pudo enviar el correo del presupuesto al paciente. Intente nuevamente.",
                 codigo="ERROR_ENVIO_EMAIL",
                 http_status=502,
                 reintentable=True,
@@ -390,7 +392,9 @@ class EconomiaService:
             ) from exc
         except SQLAlchemyError as exc:
             EconomiaRepo.deshacer_cambios()
-            raise ErrorBaseDatos(f"Error al emitir el presupuesto: {exc!s}") from exc
+            logger.error("[economia_service] ABORT_CLEANUP presupuesto estudio_id=%s: %s",
+                         estudio_id, type(exc).__name__)
+            raise ErrorBaseDatos() from exc
 
         logger.info(
             "[economia_repo] STEP 3 presupuesto_id=%s estudio_id=%s monto_usd=%s estado_estudio=%s",
