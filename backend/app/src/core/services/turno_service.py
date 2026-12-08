@@ -67,6 +67,11 @@ class TurnoService:
     def _esta_habilitado_para_turno(estudio: Estudio) -> bool:
         """Evalua si un estudio cumple las condiciones economicas/clinicas para sacar turno."""
         if estudio.estado == EstadoEstudio.AUTORIZADO:
+            if estudio.presupuesto and estudio.presupuesto.pagos:
+                return any(
+                    not p.anulado and p.estado in (EstadoPago.PAGADO, EstadoPago.PARCIAL)
+                    for p in estudio.presupuesto.pagos
+                )
             return True
         if estudio.estado == EstadoEstudio.CREADO and estudio.presupuesto:
             return any(

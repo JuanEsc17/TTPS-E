@@ -929,3 +929,87 @@ def test_tc17_canje_rechazado_por_la_api_no_frena_la_confirmacion(session, datos
     assert session.get(Cupon, cupon.id).usado is True
     assert "VOUCHER_DESYNC_ALERT" in caplog.text
     assert {CanalAviso.APP, CanalAviso.MAIL} <= _canales_avisos(session, datos_pago["u_pac"].id)
+
+
+# ---------------------------------------------------------------------------
+# v2.4: pago del saldo restante (coseguro) tras autorizacion parcial de OS
+# ---------------------------------------------------------------------------
+
+def _preparar_estudio_autorizado_parcial(session, datos_pago, cobertura=Decimal("400.00")):
+    est = datos_pago["est_500"]
+    est.estado = EstadoEstudio.AUTORIZADO
+    saldo = est.presupuesto.monto_total_usd - cobertura
+    pago_os = Pago(
+        presupuesto_id=est.presupuesto.id,
+        tipo=TipoPago.OBRA_SOCIAL,
+        medio_pago=MedioPago.OBRA_SOCIAL,
+        estado=EstadoPago.PENDIENTE,
+        cantidad_cuotas=1,
+        monto_usd=saldo,
+        cobertura_obra_social_usd=cobertura,
+        descuento_cupon_usd=Decimal("0.00"),
+        anulado=False,
+    )
+    session.add(pago_os)
+    session.commit()
+    return est
+
+
+def test_tc19_pago_saldo_restante_obra_social_y_reintento_preserva_cobertura(
+    app, client, session, datos_pago, clientes_externos
+):
+    """Autorizado con cobertura 80% (USD 400): paga saldo USD 100 en cuotas y reintentar preserva cobertura."""
+    est = _preparar_estudio_autorizado_parcial(session, datos_pago, cobertura=Decimal("400.00"))
+
+    # Resumen antes de iniciar MP
+    resumen_resp = client.get(_url_resumen(est.id), headers=_headers(app, datos_pago["u_pac"]))
+    assert resumen_resp.status_code == 200
+    resumen = resumen_resp.get_json()["data"]
+    assert resumen["cobertura_obra_social_usd"] == "400.00"
+    assert resumen["monto_a_pagar_usd"] == "100.00"
+    assert resumen["habilitado_sacar_turno"] is False
+
+    # Primer intento: 3 cuotas sobre el saldo de USD 100
+    resp1 = client.post(_url(est.id), headers=_headers(app, datos_pago["u_pac"]), json={"cantidad_cuotas": 3})
+    assert resp1.status_code == 201
+    data1 = resp1.get_json()["data"]
+    assert data1["tipo"] == "obra_social"
+    assert data1["cobertura_obra_social_usd"] == "400.00"
+    assert data1["monto_neto_usd"] == "100.00"
+    assert [c["monto_usd"] for c in data1["cuotas"]] == ["33.34", "33.33", "33.33"]
+    assert data1["init_point"] == INIT_POINT
+
+    # Abandona y reintenta en 1 pago: la cobertura de USD 400 se conserva intacta
+    resp2 = client.post(_url(est.id), headers=_headers(app, datos_pago["u_pac"]), json={"cantidad_cuotas": 1})
+    assert resp2.status_code == 201
+    data2 = resp2.get_json()["data"]
+    assert data2["cobertura_obra_social_usd"] == "400.00"
+    assert data2["monto_neto_usd"] == "100.00"
+    assert [c["monto_usd"] for c in data2["cuotas"]] == ["100.00"]
+
+
+def test_tc20_cupon_cubre_total_del_saldo_obra_social_sin_mercadopago(
+    app, client, session, datos_pago, crear_cupon, clientes_externos
+):
+    """Cobertura OS 80% (USD 400) + cupón 20% (USD 100): queda PAGADO sin pasar por MercadoPago."""
+    est = _preparar_estudio_autorizado_parcial(session, datos_pago, cobertura=Decimal("400.00"))
+    cupon = crear_cupon(descuento="20.00")
+
+    resp = client.post(
+        _url(est.id),
+        headers=_headers(app, datos_pago["u_pac"]),
+        json={"cantidad_cuotas": 1, "codigo_cupon": CODIGO_CUPON},
+    )
+
+    assert resp.status_code == 201
+    data = resp.get_json()["data"]
+    assert data["estado"] == "pagado"
+    assert data["cobertura_obra_social_usd"] == "400.00"
+    assert data["descuento_cupon_usd"] == "100.00"
+    assert data["monto_neto_usd"] == "0.00"
+    assert data["init_point"] is None
+    assert clientes_externos["checkout"].llamadas == []
+
+    session.expire_all()
+    assert session.get(Cupon, cupon.id).usado is True
+    assert TurnoService.estudio_admite_nuevo_turno(session.get(Estudio, est.id)) is True

@@ -31,7 +31,8 @@ const OPCIONES_RESULTADO = [
     {
         valor: "autorizada",
         titulo: "Autorizada",
-        detalle: "Se informa a la obra social; pasa a Autorizado, se registra el pago y el paciente puede sacar turno.",
+        detalle:
+            "Se informa a la obra social; pasa a Autorizado y se descuenta su cobertura. Si cubre el 100%, el paciente ya puede sacar turno; si queda saldo pendiente, deberá pagarlo desde el portal.",
         clase: "border-emerald-500 bg-emerald-50",
     },
     {
@@ -346,9 +347,10 @@ export default function AutorizacionesAdminPage({ sesion }) {
                     </p>
                     {resultadoExito.pago && (
                         <p className="mt-1 font-mono">
-                            Pago #{resultadoExito.pago.pago_id} · Cobertura OS USD{" "}
+                            Pago #{resultadoExito.pago.pago_id} ({resultadoExito.pago.estado}) · Cobertura OS USD{" "}
                             {resultadoExito.pago.cobertura_obra_social_usd} · Descuento cupón USD{" "}
-                            {resultadoExito.pago.descuento_cupon_usd} · Registrado USD {resultadoExito.pago.monto_usd}
+                            {resultadoExito.pago.descuento_cupon_usd} · Saldo paciente USD{" "}
+                            {resultadoExito.pago.saldo_pendiente_usd ?? "0.00"}
                         </p>
                     )}
                     <p className="mt-1 text-[11px]">Se avisó al paciente por la app y por correo.</p>
