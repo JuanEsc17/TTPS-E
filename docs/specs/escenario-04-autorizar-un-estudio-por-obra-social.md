@@ -1,6 +1,6 @@
 # WORKFLOW: Escenario 4 – Autorizar un estudio por obra social
-**Versión**: 1.3
-**Fecha**: 2026-11-17
+**Versión**: 1.4
+**Fecha**: 2026-12-10
 **Autor**: Workflow Architect
 **Estado**: Approved
 **Implementa**: `.ai/3-Escenarios.md#Escenario-4`
@@ -20,14 +20,14 @@
 
 ## Overview
 
-- **Objetivo**: Registrar la decisión de la `Obra social` (aprobación o rechazo) sobre un `Estudio` con `Presupuesto` emitido y, cuando la `Obra social` lo autoriza, pasar el `Estudio` al estado `Autorizado`, registrar automáticamente el movimiento financiero (`Pago` con `TipoPago.OBRA_SOCIAL`, asumido como pagado) y habilitar al `Paciente` para `Sacar turno`.
+- **Objetivo**: Registrar la decisión de la `Obra social` (aprobación o rechazo) sobre un `Estudio` con `Presupuesto` emitido y, cuando la `Obra social` lo autoriza, pasar el `Estudio` al estado `Autorizado` y descontar su cobertura (`porcentaje_cobertura`, acumulable con un `Cupón`). Si la cobertura (más cupón opcional) cubre el 100%, se registra el `Pago` como `PAGADO` y se habilita inmediatamente al `Paciente` para `Sacar turno`; si queda saldo pendiente (coseguro), se registra el `Pago` inicial en estado `PENDIENTE` por el saldo restante y se habilita al `Paciente` a elegir cómo abonarlo mediante `MercadoPago` (en 1 pago o en cuotas, con cupón opcional) en el Escenario 6.
 - **Contexto**: El `Presupuesto` ya fue emitido y el `Paciente` utiliza una `Obra social` (el `Estudio` se encuentra en `Pendiente de autorización`, o bien el `Paciente` acaba de elegir su `Obra social` desde el estado `Creado` pasando a `Pendiente de autorización`). El `Administrativo` gestiona la autorización con la `Obra social` (o recibe la resolución de la `API de obras sociales`) y carga en el sistema si la `Obra social` autorizó o rechazó el `Estudio`.
 - **Recursos**: `Estudio` (`estudio_id`), `Presupuesto`, `Obra social` (`porcentaje_cobertura`), registro `Autorizacion` (`ResultadoAutorizacion`), registro financiero `Pago` (`TipoPago.OBRA_SOCIAL`), `Cupón` opcional acumulable.
 - **Episodios**:
   1. El `Administrativo` gestiona la autorización del `Estudio` ante la `Obra social` (previa elección de `Obra social` por el `Paciente` si el `Estudio` estaba en `Creado`).
   2. El `Administrativo` registra el resultado de la decisión de la `Obra social` (`ResultadoAutorizacion.AUTORIZADA` o `ResultadoAutorizacion.RECHAZADA`).
   3. Cuando la `Obra social` aprueba el `Estudio`, el sistema actualiza el `Estudio` al estado `Autorizado` (`EstadoEstudio.AUTORIZADO`); si la `Obra social` lo rechaza, el sistema actualiza el `Estudio` al estado `Rechazado` (`EstadoEstudio.RECHAZADO`).
-  4. Cuando el `Estudio` queda `Autorizado`, el sistema registra el movimiento financiero en `pagos` (`TipoPago.OBRA_SOCIAL`, calculando `cobertura_obra_social_usd`, eventual `descuento_cupon_usd` si se aplicó un `Cupón` acumulable, y `monto_usd`), notifica al `Paciente` mediante `Aviso` y mail, y le habilita `Sacar turno`.
+  4. Cuando el `Estudio` queda `Autorizado`, el sistema calcula `cobertura_obra_social_usd`, eventual `descuento_cupon_usd` y `saldo_pendiente_usd = max(0, total - cobertura - descuento)`. Si `saldo_pendiente_usd == 0`, registra el `Pago` (`TipoPago.OBRA_SOCIAL`, `EstadoPago.PAGADO`) y habilita `Sacar turno`; si `saldo_pendiente_usd > 0`, registra el `Pago` (`TipoPago.OBRA_SOCIAL`, `EstadoPago.PENDIENTE`, `monto_usd = saldo_pendiente_usd`) y notifica al `Paciente` para que elija cómo pagar el saldo pendiente (Escenario 6).
 
 ---
 
@@ -118,10 +118,12 @@
   2. Calcula `cobertura_obra_social_usd = round(presupuesto.monto_total_usd * (porcentaje_cobertura / Decimal("100")), 2)`.
   3. Si existe un `Cupón` asignado/aplicado al estudio (`codigo_cupon`), consulta su vigencia en la `API de cupones` (`GET /api/v1/cupones/{codigo}/vigencia`) y verifica que `cupon.paciente_id == estudio.paciente_id` y `cupon.usado == False`. El descuento del cupón se acumula con la cobertura de la obra social:
      - `descuento_cupon_usd = min(presupuesto.monto_total_usd - cobertura_obra_social_usd, round(presupuesto.monto_total_usd * (cupon.descuento_porcentaje / Decimal("100")), 2))`
-  4. Calcula el monto financiero registrado `monto_usd = presupuesto.monto_total_usd - descuento_cupon_usd` (según `.ai/2-Glosario_LEL.md`: *"Situación del estudio aprobado por la obra social, asumido como pagado"*).
+  4. Calcula `saldo_pendiente_usd = max(Decimal("0.00"), presupuesto.monto_total_usd - cobertura_obra_social_usd - descuento_cupon_usd)`.
+     - Si `saldo_pendiente_usd == Decimal("0.00")`: el estudio queda cubierto al 100%, `estado_pago = EstadoPago.PAGADO` y `monto_usd = presupuesto.monto_total_usd - descuento_cupon_usd` (`== cobertura_obra_social_usd`).
+     - Si `saldo_pendiente_usd > Decimal("0.00")`: la cobertura actúa como un descuento previo; `estado_pago = EstadoPago.PENDIENTE` y `monto_usd = saldo_pendiente_usd` (coseguro a abonar por el `Paciente` vía Escenario 6).
 **Timeout**: `5s`
 **Input**: `Estudio`, `Presupuesto`, `ObraSocial`, `codigo_cupon` (opcional).
-**Output on SUCCESS**: Importes calculados (`cobertura_obra_social_usd`, `descuento_cupon_usd`, `monto_usd`) -> `GO TO STEP 3`
+**Output on SUCCESS**: Importes calculados (`cobertura_obra_social_usd`, `descuento_cupon_usd`, `monto_usd`, `saldo_pendiente_usd`) -> `GO TO STEP 3`
 **Output on FAILURE**:
   - `FAILURE(validation_error)`: Se indicó un `codigo_cupon` que no existe, pertenece a otro paciente o no está vigente en la `API de cupones` -> `return 422 Unprocessable Entity` (`code: "CUPON_NO_VIGENTE"`).
   - `FAILURE(transient_external_error)`: Si la `API de cupones` da timeout al validar un cupón provisto -> reintentar 2 veces con backoff `1s`, `2s`; si persiste -> `return 502 Bad Gateway` (`code: "CUPONES_API_UNAVAILABLE", "retryable": true`).
@@ -150,9 +152,9 @@
      - `presupuesto_id = presupuesto.id`
      - `tipo = TipoPago.OBRA_SOCIAL`
      - `medio_pago = MedioPago.OBRA_SOCIAL`
-     - `estado = EstadoPago.PAGADO`
+     - `estado = EstadoPago.PAGADO` si `saldo_pendiente_usd == 0.00`, o `EstadoPago.PENDIENTE` si `saldo_pendiente_usd > 0.00`
      - `cantidad_cuotas = 1`
-     - `monto_usd = monto_usd`
+     - `monto_usd = monto_usd` (`cobertura_obra_social_usd` si cubre el 100%; `saldo_pendiente_usd` si resta coseguro)
      - `cupon_id = cupon.id if cupon else None`
      - `descuento_cupon_usd = descuento_cupon_usd`
      - `cobertura_obra_social_usd = cobertura_obra_social_usd`
@@ -181,7 +183,8 @@
 **Actor**: `service` (`economia_service`) -> `repo` (`usuario_repo`) + `clients` (`notificacion_client`)
 **Action**:
 1. Crea un `Aviso` en la tabla `avisos` para el `Paciente` (`usuario_id = estudio.paciente.usuario_id`):
-   - Si `AUTORIZADA`: `"Su estudio #<id> fue autorizado por la obra social. Ya puede solicitar su turno de extracción."`
+   - Si `AUTORIZADA` y `saldo_pendiente_usd == 0.00`: `"Su estudio #<id> fue autorizado por la obra social. Ya puede solicitar su turno de extracción."`
+   - Si `AUTORIZADA` y `saldo_pendiente_usd > 0.00`: `"Su estudio #<id> fue autorizado por la obra social (cobertura USD <cob>). Queda un saldo pendiente de pago de USD <saldo> para completar desde el portal."`
    - Si `RECHAZADA`: `"Su estudio #<id> fue rechazado por la obra social. Puede presentar una demanda con decisión judicial favorable en PDF para solicitar la reautorización."`
 2. Envía el correo electrónico correspondiente al `Paciente` y ejecuta `session.commit()`.
 **Timeout**: `4s`
@@ -193,7 +196,8 @@
 **Observable states during this step**:
   - **Customer/Actor (`Administrativo`) sees**: Confirmación `"Autorización registrada: Estudio #<id> ahora en estado <Autorizado|Rechazado>"`.
   - **Actor (`Paciente`) sees**:
-    - Si `Autorizado`: Botón `"Sacar turno"` habilitado en la vista de su `Estudio`.
+    - Si `Autorizado` con saldo `0.00`: Botón `"Sacar turno"` habilitado en la vista de su `Estudio`.
+    - Si `Autorizado` con saldo `> 0.00`: Botón `"Pagar saldo pendiente"` en la vista de su `Estudio` para elegir cuotas/cupón y abonar la diferencia en `MercadoPago` (Escenario 6).
     - Si `Rechazado`: Botón `"Cargar demanda judicial (PDF)"` habilitado (Escenario 5).
   - **Database**: Transacción confirmada en `autorizaciones`, `estudios`, `pagos` y `avisos`.
   - **Logs**: `[economia_service] STEP 4 completado estudio_id=<id> estado=<estado>`
@@ -220,8 +224,10 @@
    |
    |-- (Administrativo registra resultado = AUTORIZADA en STEP 1-4)
    |       --> Autorizacion.resultado = ResultadoAutorizacion.AUTORIZADA ("autorizada")
-   |       --> Pago creado (tipo = TipoPago.OBRA_SOCIAL, anulado = False)
-   |       --> Estudio.estado = EstadoEstudio.AUTORIZADO ("Autorizado") [Habilita Sacar turno]
+   |       --> Pago creado (tipo = TipoPago.OBRA_SOCIAL, anulado = False):
+   |             - si cobertura + cupón >= presupuesto: estado = PAGADO  -> [Habilita Sacar turno]
+   |             - si queda saldo pendiente > 0:       estado = PENDIENTE -> [Paciente paga saldo en Esc. 06]
+   |       --> Estudio.estado = EstadoEstudio.AUTORIZADO ("Autorizado")
    |
    |-- (Administrativo registra resultado = RECHAZADA en STEP 1-4)
    |       --> Autorizacion.resultado = ResultadoAutorizacion.RECHAZADA ("rechazada")
@@ -262,9 +268,11 @@
       "pago_id": 88,
       "presupuesto_id": 33,
       "tipo": "obra_social",
-      "monto_usd": "560.00",
+      "estado": "pendiente",
+      "monto_usd": "112.00",
       "cobertura_obra_social_usd": "448.00",
       "descuento_cupon_usd": "0.00",
+      "saldo_pendiente_usd": "112.00",
       "anulado": false
     }
   }
@@ -368,7 +376,8 @@
 
 | Test | Trigger | Expected behavior |
 |---|---|---|
-| **TC-01: Happy path obra social autoriza el estudio** | `POST /api/v1/estudios/{id}/autorizaciones` con `{"resultado": "autorizada"}` por un `Administrativo` sobre un estudio en `Pendiente de autorización`. | Retorna `200 OK`; `Estudio.estado == EstadoEstudio.AUTORIZADO`; `Autorizacion.resultado == ResultadoAutorizacion.AUTORIZADA`; se crea `Pago` con `tipo = TipoPago.OBRA_SOCIAL` y `cobertura_obra_social_usd > 0`; se crea `Aviso` al `Paciente`. |
+| **TC-01: Happy path obra social autoriza con cobertura parcial (80%)** | `POST /api/v1/estudios/{id}/autorizaciones` con `{"resultado": "autorizada"}` por un `Administrativo` sobre un estudio en `Pendiente de autorización` con cobertura 80% sobre USD 500. | Retorna `200 OK`; `Estudio.estado == EstadoEstudio.AUTORIZADO`; `Autorizacion.resultado == ResultadoAutorizacion.AUTORIZADA`; se crea `Pago` con `tipo = TipoPago.OBRA_SOCIAL`, `estado = EstadoPago.PENDIENTE`, `cobertura_obra_social_usd = 400.00`, `monto_usd = 100.00`, `saldo_pendiente_usd = 100.00`; el turno NO queda habilitado hasta pagar el saldo; se crea `Aviso` informando el saldo pendiente. |
+| **TC-01b: Happy path obra social autoriza con cobertura 100%** | `POST /api/v1/estudios/{id}/autorizaciones` con `{"resultado": "autorizada"}` cuando la API confirma cobertura `100%`. | Retorna `200 OK`; `Estudio.estado == EstadoEstudio.AUTORIZADO`; `Pago` con `estado = EstadoPago.PAGADO`, `cobertura_obra_social_usd = 500.00`, `saldo_pendiente_usd = 0.00`; habilita inmediatamente `Sacar turno` y envía `Aviso` correspondiente. |
 | **TC-02: Happy path obra social rechaza el estudio** | `POST /api/v1/estudios/{id}/autorizaciones` con `{"resultado": "rechazada"}` por un `Administrativo`. | Retorna `200 OK`; `Estudio.estado == EstadoEstudio.RECHAZADO`; `Autorizacion.resultado == ResultadoAutorizacion.RECHAZADA`; 0 filas creadas en `pagos`; se crea `Aviso` informando el rechazo. |
 | **TC-03: Autorización con cupón acumulable con cobertura de obra social** | `POST /api/v1/estudios/{id}/autorizaciones` con `{"resultado": "autorizada", "codigo_cupon": "CUPON20"}` vigente. | Retorna `200 OK`; `Pago` registra tanto `cobertura_obra_social_usd` como `descuento_cupon_usd`; `Cupon.usado == True` y se vence en la `API de cupones`. |
 | **TC-04: Paciente selecciona obra social desde estado Creado** | `POST /api/v1/estudios/{id}/obra-social` con `{"obra_social_id": 5}` por el `Paciente` titular. | Retorna `200 OK`; `Estudio.estado` cambia de `Creado` a `Pendiente de autorización` y se crea `Autorizacion` en `PENDIENTE`. |
@@ -381,11 +390,11 @@
 
 | # | Assumption | Where verified | Risk if wrong |
 |---|---|---|---|
-| A1 | Cuando la obra social autoriza el estudio, se asume que el estudio está pagado en su totalidad (la obra social transfiere a las 24 h sin fallar, según la entrevista líneas 293-295), por lo que el registro `Pago` se crea inmediatamente al autorizar y habilita `Sacar turno`. | `.ai/1-Entrevista.md` líneas 293-299, `.ai/2-Glosario_LEL.md` (`Estado: Autorizado`) y `.ai/3-Escenarios.md` (Escenario 4 Episodio 4). | Bajo. |
+| A1 | Cuando la obra social autoriza el estudio, su porcentaje de cobertura se descuenta del presupuesto (como un descuento previo acumulable con cupón). Si cubre el 100% (sola o con cupón), se asume saldado (`EstadoPago.PAGADO`) y habilita `Sacar turno`. Si cubre menos del 100%, el saldo restante (coseguro) debe ser abonado por el `Paciente` en 1 pago o en cuotas vía `MercadoPago` (Escenario 6) antes de habilitar `Sacar turno`. | Decisión de producto (2026-12-10) + Escenario 6 v2.4. | Bajo. |
 
 ## Open Questions
 
-- Cuando la `Obra social` cubre menos del 100% (por ejemplo 80%) y no hay `Cupón` por el 20% restante, ¿el coseguro se asume saldado junto con la autorización de la obra social o requiere un registro adicional? *(Según `.ai/2-Glosario_LEL.md`: `Estado: Autorizado — Situación del estudio aprobado por la obra social, asumido como pagado`, por lo que un único registro `Pago` al autorizar habilita directamente `Sacar turno`).*
+- *(Resuelto en v1.4)* Cuando la `Obra social` cubre menos del 100% y el `Cupón` no completa el total, el coseguro queda registrado como `Pago(estado=PENDIENTE)` y el `Paciente` lo abona en 1 pago o en cuotas (pudiendo aplicar un cupón) desde el flujo del Escenario 6 antes de `Sacar turno`.
 
 ## Spec vs Reality Audit Log
 
@@ -397,3 +406,4 @@
 | 2026-12-04| Integración completa con la API de obras sociales: búsqueda por el paciente (Handoff 4), selección por RNOS (Handoff 2) y resolución informada a la API mediante las URLs de simulación (STEP 1.5) | Actualizada a v1.3 |
 | 2026-12-04 | La bandeja (Handoff 3) expone `demanda_id` para distinguir reautorizaciones del Escenario 05 v2.0 | Nota en v1.3 (sin cambio de versión) |
 | 2026-12-04 | `POST /obra-social` devolvía `FORBIDDEN_NOT_OWNER` cuando el rol no era `Paciente`; se corrige a `FORBIDDEN_ROLE` en `web/api/autorizaciones.py` (test `test_seleccionar_obra_social_rol_no_paciente_403`) | Nota en v1.3 (sin cambio de versión) |
+| 2026-12-10 | Cobertura parcial de obra social: la cobertura ahora descuenta del presupuesto y, si queda saldo pendiente (`> 0`), crea el `Pago` en estado `PENDIENTE` para que el paciente elija cómo abonar la diferencia en el Escenario 6 (en 1 pago o cuotas con MercadoPago y cupón opcional) antes de habilitar `Sacar turno`. Solo habilita turno directo si cubre el 100%. | Actualizada a v1.4 |

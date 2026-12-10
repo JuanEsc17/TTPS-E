@@ -50,7 +50,7 @@
 - El usuario autenticado tiene `Usuario.rol == Rol.PACIENTE`, `debe_cambiar_password == False` y es titular del `Estudio` (`estudio.paciente.usuario_id == usuario_actual.id`).
 - El `Centro de extracción` (`centros_extraccion.id == centro_id`) existe en la base de datos.
 - El `Estudio` (`estudios.id == estudio_id`) cumple **una** de las siguientes condiciones de habilitación:
-  1. `estudio.estado == EstadoEstudio.AUTORIZADO`, **o**
+  1. `estudio.estado == EstadoEstudio.AUTORIZADO` sin saldo pendiente (es decir, con un `Pago` vigente `anulado == False` y `estado in (EstadoPago.PAGADO, EstadoPago.PARCIAL)` cuando tiene pagos registrados —cobertura 100% o coseguro/cuota #1 abonado vía Escenario 6—), **o**
   2. `estudio.estado == EstadoEstudio.CREADO` y posee un `Pago` vigente con `anulado == False` y `estado in (EstadoPago.PAGADO, EstadoPago.PARCIAL)` (pago total o al menos cuota #1 abonada vía `MercadoPago`) en `estudio.presupuesto.pagos`, **o**
   3. `estudio.estado == EstadoEstudio.REMUESTREO_REQUERIDO`, **o**
   4. `estudio.estado == EstadoEstudio.TURNO_SACADO`, no tiene ningún `Turno` futuro con `activo == True` y `asistio is None` (porque el turno anterior ya pasó y fue marcado con `asistio == False`), y `estudio.ausencias < 5`.
@@ -72,7 +72,7 @@
 **Actor**: `router` (`turnos_router`) -> `service` (`turno_service`) -> `repo` (`estudio_repo`, `turno_repo`)
 **Action**:
 1. Verifica que el usuario autenticado tenga `Usuario.rol == Rol.PACIENTE` y sea el titular del `Estudio` (`estudio.paciente.usuario_id == usuario_actual.id`).
-2. Carga el `Estudio` con `SELECT ... FOR UPDATE` y verifica que esté habilitado para sacar turno (`AUTORIZADO`, `CREADO` con `Pago` vigente `anulado == False` y `estado in (EstadoPago.PAGADO, EstadoPago.PARCIAL)`, `REMUESTREO_REQUERIDO`, o `TURNO_SACADO` tras ausencia con `ausencias < 5` y sin turno activo pendiente).
+2. Carga el `Estudio` con `SELECT ... FOR UPDATE` y verifica que esté habilitado para sacar turno (`AUTORIZADO` sin saldo pendiente —`Pago` vigente en `PAGADO`/`PARCIAL` si tiene pagos registrados—, `CREADO` con `Pago` vigente `anulado == False` y `estado in (EstadoPago.PAGADO, EstadoPago.PARCIAL)`, `REMUESTREO_REQUERIDO`, o `TURNO_SACADO` tras ausencia con `ausencias < 5` y sin turno activo pendiente).
 3. Verifica que el `Estudio` no tenga ya un `Turno` activo pendiente de asistencia (`activo == True` y `asistio is None`).
 4. Verifica que `centro_id` exista en `centros_extraccion`.
 5. Valida las reglas de negocio del horario `inicio`:
@@ -317,3 +317,4 @@
 | 2026-10-28 | Especificación inicial creada y verificada contra `app/src/core/models/turnos.py` y `estudios.py`. | Marcada como `Approved`. |
 | 2026-11-17 | Adaptación v1.1 por Requerimientos 1 y 6: habilitación con `Pago.estado in (PAGADO, PARCIAL)` (cuota #1 abonada en MercadoPago) y registro en `registro_modificaciones` al pasar a `TURNO_SACADO`. | Especificación actualizada (ver ADR-001 y ADR-003). |
 | 2026-11-25 | Adaptación v1.2: generación y guardado de Orden de extracción y Consentimiento informado PDF asociado al `Turno`, emisión de `Aviso(CanalAviso.APP)` para descargarlo en la app y endpoint `GET /api/v1/turnos/{turno_id}/consentimiento-pdf`. | Especificación actualizada. |
+| 2026-12-10 | Adaptación v1.3: si un estudio `AUTORIZADO` tiene saldo pendiente por cobertura parcial de obra social (`Pago.estado == PENDIENTE`), no habilita `Sacar turno` hasta que el paciente abone el saldo o la cuota #1 (Escenarios 4 y 6). | Especificación actualizada. |

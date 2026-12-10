@@ -74,17 +74,13 @@ export default function Layout({ sesion, onCerrarSesion }) {
     const { pathname, search } = useLocation();
 
     if (!sesion?.access_token) {
-        return <Navigate to="/login" state={{ from: `${pathname}${search}` }} replace />;
+        return <Navigate to="/login" state={cerrando ? null : { from: `${pathname}${search}` }} replace />;
     }
 
     async function handleCerrarSesion() {
         setCerrando(true);
         setMenuAbierto(false);
-        try {
-            await onCerrarSesion?.();
-        } finally {
-            setCerrando(false);
-        }
+        await onCerrarSesion?.();
     }
 
     const { usuario } = sesion;
