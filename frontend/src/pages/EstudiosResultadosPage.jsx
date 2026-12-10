@@ -43,10 +43,11 @@ function formatearSoloFecha(isoDate) {
     return partes.length === 3 ? `${partes[2]}/${partes[1]}/${partes[0]}` : isoDate;
 }
 
-// Texto del botón según la etapa: solo en Creado hay algo para pagar
+// Texto del botón según la etapa cuando el estudio todavía no está habilitado para sacar turno
 const TEXTO_BOTON_PAGO = {
     Creado: "Pagar estudio",
     "Pendiente de autorizacion": "Ver trámite con la obra social",
+    Autorizado: "Pagar saldo pendiente",
     Rechazado: "Cargar demanda judicial",
 };
 
@@ -453,7 +454,7 @@ export default function EstudiosResultadosPage({ sesion }) {
                                                             ? "Solicitar nuevo turno"
                                                             : "Solicitar turno"}
                                                     </Link>
-                                                    {est.estado === "Creado" && (
+                                                    {(est.estado === "Creado" || est.estado === "Autorizado") && (
                                                         <Link
                                                             to={`/paciente/estudios/${est.estudio_id}/pago`}
                                                             className="rounded-xl border border-[#0B4F8A] bg-white px-3.5 py-2 text-xs font-semibold text-[#0B4F8A] transition hover:bg-[#EAF2FA] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B4F8A] focus-visible:ring-offset-1"

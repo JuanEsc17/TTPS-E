@@ -518,7 +518,7 @@ export default function SolicitarTurnoPage({ sesion }) {
                                             ? estudioActual.estado === "Remuestreo requerido"
                                                 ? "Tu muestra requiere una nueva extracción sin costo adicional. Elegí sede y horario."
                                                 : "El pago o la autorización de obra social habilitan la reserva en cualquiera de nuestras sedes."
-                                            : "Para reservar un turno el estudio debe estar autorizado por obra social o abonado."}
+                                            : "Para reservar un turno el estudio debe estar autorizado sin saldo pendiente o abonado."}
                             </p>
                         </div>
                     </div>

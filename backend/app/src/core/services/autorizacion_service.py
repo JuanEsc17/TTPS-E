@@ -62,6 +62,10 @@ MENSAJE_OS_AUTORIZADO = (
     "Su estudio #{id} fue autorizado por la obra social. "
     "Ya puede solicitar su turno de extracción."
 )
+MENSAJE_OS_AUTORIZADO_CON_SALDO = (
+    "Su estudio #{id} fue autorizado por la obra social (cobertura USD {cobertura}). "
+    "Queda un saldo pendiente de pago de USD {saldo} para completar desde el portal."
+)
 MENSAJE_OS_RECHAZADO = (
     "Su estudio #{id} fue rechazado por la obra social. Puede presentar una demanda "
     "con decisión judicial favorable en PDF para solicitar la reautorización."
@@ -74,6 +78,10 @@ MENSAJE_DEMANDA_A_ADMIN = (
 MENSAJE_REAUTORIZADO = (
     "Su estudio #{id} fue reautorizado por la obra social. "
     "Ya puede solicitar su turno de extracción."
+)
+MENSAJE_REAUTORIZADO_CON_SALDO = (
+    "Su estudio #{id} fue reautorizado por la obra social (cobertura USD {cobertura}). "
+    "Queda un saldo pendiente de pago de USD {saldo} para completar desde el portal."
 )
 MENSAJE_REAUTORIZACION_RECHAZADA = (
     "La obra social rechazó nuevamente su estudio #{id}. Puede presentar otra demanda en PDF."
@@ -148,8 +156,8 @@ class AutorizacionService:
     @staticmethod
     def _calcular_importes_obra_social(
         estudio: Estudio, codigo_cupon: str | None, porcentaje: Decimal | None = None
-    ) -> tuple[Decimal, Decimal, Decimal, Cupon | None]:
-        """STEP 2B: cobertura OS + cupon acumulable. Devuelve (cobertura, descuento, monto, cupon)."""
+    ) -> tuple[Decimal, Decimal, Decimal, Decimal, Cupon | None]:
+        """STEP 2B: cobertura OS + cupon acumulable. Devuelve (cobertura, descuento, monto, saldo, cupon)."""
         total = estudio.presupuesto.monto_total_usd
         porcentaje = porcentaje if porcentaje is not None else estudio.obra_social.porcentaje_cobertura
         cobertura = (total * porcentaje / Decimal(100)).quantize(CENTAVO, rounding=ROUND_HALF_UP)
@@ -165,8 +173,9 @@ class AutorizacionService:
                 CENTAVO, rounding=ROUND_HALF_UP)
             descuento = min(total - cobertura, descuento_bruto)
 
-        monto = total - descuento
-        return cobertura, descuento, monto, cupon
+        saldo_pendiente = max(Decimal("0.00"), total - cobertura - descuento)
+        monto = saldo_pendiente if saldo_pendiente > 0 else total - descuento
+        return cobertura, descuento, monto, saldo_pendiente, cupon
 
     @staticmethod
     def _consumir_cupon_obra_social(cupon: Cupon, estudio: Estudio) -> None:
@@ -191,7 +200,12 @@ class AutorizacionService:
 
     @staticmethod
     def _enviar_mail_autorizacion(
-        estudio: Estudio, autorizacion: Autorizacion, autorizada: bool, mensaje: str
+        estudio: Estudio,
+        autorizacion: Autorizacion,
+        autorizada: bool,
+        mensaje: str,
+        *,
+        tiene_saldo_pendiente: bool = False,
     ) -> bool:
         """STEP 4: mail no bloqueante. Si falla, el aviso MAIL queda enviado=False para reintento."""
         cliente = EconomiaService._resolver_cliente("EMAIL_CLIENT", EmailClient)
@@ -199,11 +213,17 @@ class AutorizacionService:
         if cliente is None or not u_pac.email:
             return False
         titulo = "Estudio autorizado" if autorizada else "Estudio rechazado por la obra social"
-        siguiente_paso = (
-            "Ingrese al portal para sacar su turno de extracción."
-            if autorizada
-            else "Desde el portal puede cargar la decisión judicial favorable (PDF) para pedir la reautorización."
-        )
+        if autorizada and tiene_saldo_pendiente:
+            siguiente_paso = (
+                "Ingrese al portal para elegir cómo abonar el saldo pendiente "
+                "(en 1 pago o en cuotas con MercadoPago) y habilitar su turno de extracción."
+            )
+        elif autorizada:
+            siguiente_paso = "Ingrese al portal para sacar su turno de extracción."
+        else:
+            siguiente_paso = (
+                "Desde el portal puede cargar la decisión judicial favorable (PDF) para pedir la reautorización."
+            )
         cuerpo = formatear_correo(
             titulo=titulo,
             saludo=f"Estimado/a {u_pac.nombre} {u_pac.apellido},",
@@ -292,12 +312,15 @@ class AutorizacionService:
 
             # ---------- STEP 2: importes (solo si fue autorizada) ----------
             cupon: Cupon | None = None
-            cobertura = descuento = monto = Decimal("0.00")
+            cobertura = descuento = monto = saldo_pendiente = Decimal("0.00")
             if autorizada:
-                cobertura, descuento, monto, cupon = cls._calcular_importes_obra_social(
+                cobertura, descuento, monto, saldo_pendiente, cupon = cls._calcular_importes_obra_social(
                     estudio, codigo_cupon, porcentaje_api)
-                logger.info("[autorizacion_service] STEP 2 estudio_id=%s cobertura_usd=%s descuento_cupon_usd=%s",
-                            estudio.id, cobertura, descuento)
+                logger.info(
+                    "[autorizacion_service] STEP 2 estudio_id=%s cobertura_usd=%s "
+                    "descuento_cupon_usd=%s saldo_pendiente_usd=%s",
+                    estudio.id, cobertura, descuento, saldo_pendiente,
+                )
 
             # ---------- STEP 3: autorizacion + estado + auditoria + pago ----------
             autorizacion.resultado = resultado
@@ -319,8 +342,14 @@ class AutorizacionService:
                 cambios={"estado": {"anterior": estado_anterior.value, "nuevo": estudio.estado.value}},
             )
 
+            tiene_saldo = autorizada and saldo_pendiente > Decimal("0.00")
             if es_reautorizacion:
-                plantilla = MENSAJE_REAUTORIZADO if autorizada else MENSAJE_REAUTORIZACION_RECHAZADA
+                if tiene_saldo:
+                    plantilla = MENSAJE_REAUTORIZADO_CON_SALDO
+                else:
+                    plantilla = MENSAJE_REAUTORIZADO if autorizada else MENSAJE_REAUTORIZACION_RECHAZADA
+            elif tiene_saldo:
+                plantilla = MENSAJE_OS_AUTORIZADO_CON_SALDO
             else:
                 plantilla = MENSAJE_OS_AUTORIZADO if autorizada else MENSAJE_OS_RECHAZADO
 
@@ -330,7 +359,7 @@ class AutorizacionService:
                     presupuesto_id=estudio.presupuesto.id,
                     tipo=TipoPago.OBRA_SOCIAL,
                     medio_pago=MedioPago.OBRA_SOCIAL,
-                    estado=EstadoPago.PAGADO,
+                    estado=EstadoPago.PENDIENTE if tiene_saldo else EstadoPago.PAGADO,
                     cantidad_cuotas=1,
                     monto_usd=monto,
                     cupon_id=cupon.id if cupon else None,
@@ -344,12 +373,18 @@ class AutorizacionService:
 
             # ---------- STEP 4: avisos (APP + MAIL) ----------
 
-            mensaje = plantilla.format(id=estudio.id)
+            mensaje = plantilla.format(
+                id=estudio.id,
+                cobertura=_usd(cobertura),
+                saldo=_usd(saldo_pendiente),
+            )
             if not autorizada and motivo_rechazo:
                 mensaje += f" Motivo informado por la obra social: {motivo_rechazo}"
             usuario_paciente_id = estudio.paciente.usuario_id
             EconomiaRepo.crear_aviso(usuario_id=usuario_paciente_id, mensaje=mensaje, canal=CanalAviso.APP)
-            enviado = cls._enviar_mail_autorizacion(estudio, autorizacion, autorizada, mensaje)
+            enviado = cls._enviar_mail_autorizacion(
+                estudio, autorizacion, autorizada, mensaje, tiene_saldo_pendiente=tiene_saldo
+            )
             EconomiaRepo.crear_aviso(usuario_id=usuario_paciente_id, mensaje=mensaje,
                                      canal=CanalAviso.MAIL, enviado=enviado)
 
@@ -381,9 +416,11 @@ class AutorizacionService:
                     "pago_id": pago.id,
                     "presupuesto_id": pago.presupuesto_id,
                     "tipo": pago.tipo.value,
+                    "estado": pago.estado.value,
                     "monto_usd": _usd(pago.monto_usd),
                     "cobertura_obra_social_usd": _usd(pago.cobertura_obra_social_usd),
                     "descuento_cupon_usd": _usd(pago.descuento_cupon_usd),
+                    "saldo_pendiente_usd": _usd(saldo_pendiente),
                     "anulado": pago.anulado,
                 }
                 if pago else None

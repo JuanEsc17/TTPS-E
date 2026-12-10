@@ -188,7 +188,7 @@
   1. Importes con `AutorizacionService._calcular_importes_obra_social(estudio, codigo_cupon, porcentaje_api)` (cobertura más el `Cupón` acumulable, igual que el STEP 2B del 04).
   2. En la `Autorizacion` pendiente (la que tiene `demanda_id`): `resultado = AUTORIZADA`, `registrada_por_id = usuario_actual.id`, `fecha = now()`.
   3. `estudio.estado = EstadoEstudio.AUTORIZADO` y auditoría `cambios={"estado": {"anterior": "Pendiente de autorizacion", "nuevo": "Autorizado"}}`, `motivo="Reautorización por demanda #<did>: autorizada"`.
-  4. `EconomiaRepo.crear_pago(presupuesto_id, tipo=TipoPago.OBRA_SOCIAL, medio_pago=MedioPago.OBRA_SOCIAL, estado=EstadoPago.PAGADO, cantidad_cuotas=1, monto_usd, cupon_id, descuento_cupon_usd, cobertura_obra_social_usd, anulado=False)`. Si hay `Cupón`, se consume (`_consumir_cupon_obra_social`).
+  4. `EconomiaRepo.crear_pago(presupuesto_id, tipo=TipoPago.OBRA_SOCIAL, medio_pago=MedioPago.OBRA_SOCIAL, estado=EstadoPago.PAGADO si saldo_pendiente == 0 else EstadoPago.PENDIENTE, cantidad_cuotas=1, monto_usd, cupon_id, descuento_cupon_usd, cobertura_obra_social_usd, anulado=False)` (igual que el STEP 3 del 04: si cubre el 100% queda `PAGADO` y habilita `Sacar turno`; si queda saldo restante, queda `PENDIENTE` para que el `Paciente` elija cómo pagarlo en el Escenario 6). Si hay `Cupón`, se consume (`_consumir_cupon_obra_social`).
 - **Rama 5B (`rechazada`)**:
   1. En la `Autorizacion` pendiente: `resultado = RECHAZADA`, `registrada_por_id`, `fecha`.
   2. `estudio.estado = EstadoEstudio.RECHAZADO` y auditoría con `motivo="Reautorización por demanda #<did>: rechazada. Motivo: <motivo_rechazo>"`.
@@ -210,7 +210,8 @@
 **Actor**: `service` (`autorizacion_service`) -> `repo` (`economia_repo`) + `clients` (`EmailClient`)
 **Action**: es el STEP 4 del 04:
 1. `Aviso` `CanalAviso.APP` para el `Paciente`:
-   - 5A: `"Su estudio #<id> fue reautorizado por la obra social. Ya puede solicitar su turno de extracción."`
+   - 5A con saldo `0.00`: `"Su estudio #<id> fue reautorizado por la obra social. Ya puede solicitar su turno de extracción."`
+   - 5A con saldo `> 0.00`: `"Su estudio #<id> fue reautorizado por la obra social (cobertura USD <cob>). Queda un saldo pendiente de pago de USD <saldo> para completar desde el portal."`
    - 5B: `"La obra social rechazó nuevamente su estudio #<id>. Motivo: <motivo>. Puede presentar otra demanda en PDF."`
 2. Mail no bloqueante. `Aviso` `CanalAviso.MAIL` con `enviado = True/False` según el resultado del envío.
 3. `EconomiaRepo.guardar_cambios()` -> `200 OK`.
