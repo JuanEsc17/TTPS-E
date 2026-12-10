@@ -164,18 +164,6 @@ export default function SampleSetsAdminPage({ sesion }) {
         return sampleSets.find((s) => s.id === idActivo) || null;
     }, [detalleRemoto, sampleSets, idActivo]);
 
-    const resumen = useMemo(() => {
-        let abiertos = 0;
-        let cerrados = 0;
-        let pompeUrgentes = 0;
-        for (const ss of sampleSets) {
-            if (ss.estado === "abierto") abiertos += 1;
-            if (ss.estado === "cerrado") cerrados += 1;
-            if (ss.es_pompe_urgente) pompeUrgentes += 1;
-        }
-        return { total: sampleSets.length, abiertos, cerrados, pompeUrgentes };
-    }, [sampleSets]);
-
     function handleElegirSampleSet(id) {
         setSeleccionadoId(id);
         setErrorDetalle("");
@@ -333,46 +321,27 @@ export default function SampleSetsAdminPage({ sesion }) {
                 </button>
             </div>
 
-            {/* Tarjetas de resumen y filtros */}
-            <div className="flex flex-wrap items-center justify-between gap-4">
-                <div className="flex flex-wrap items-center gap-2">
-                    {FILTROS_ESTADO.map((f) => {
-                        const activo = filtroEstado === f.value;
-                        return (
-                            <button
-                                key={f.value || "todos"}
-                                type="button"
-                                onClick={() => {
-                                    setFiltroEstado(f.value);
-                                    setErrorDetalle("");
-                                }}
-                                className={`rounded-xl border px-3.5 py-2 text-xs font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B4F8A] ${activo
-                                    ? "border-[#0B4F8A] bg-[#0B4F8A] text-white shadow-xs"
-                                    : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                                    }`}
-                            >
-                                {f.label}
-                            </button>
-                        );
-                    })}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span className="rounded-full border border-slate-200 bg-white px-3 py-1 font-medium text-slate-700">
-                        Visibles: <strong>{resumen.total}</strong>
-                    </span>
-                    <span className="rounded-full border border-cyan-200 bg-cyan-50 px-3 py-1 font-medium text-[#0B4F8A]">
-                        Abiertos: <strong>{resumen.abiertos}</strong>
-                    </span>
-                    <span className="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 font-medium text-emerald-800">
-                        Cerrados: <strong>{resumen.cerrados}</strong>
-                    </span>
-                    {resumen.pompeUrgentes > 0 && (
-                        <span className="rounded-full border border-red-200 bg-red-50 px-3 py-1 font-semibold text-red-700">
-                            Pompe urgente: {resumen.pompeUrgentes}
-                        </span>
-                    )}
-                </div>
+            {/* Filtros de estado */}
+            <div className="flex flex-wrap items-center gap-2">
+                {FILTROS_ESTADO.map((f) => {
+                    const activo = filtroEstado === f.value;
+                    return (
+                        <button
+                            key={f.value || "todos"}
+                            type="button"
+                            onClick={() => {
+                                setFiltroEstado(f.value);
+                                setErrorDetalle("");
+                            }}
+                            className={`rounded-xl border px-3.5 py-2 text-xs font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B4F8A] ${activo
+                                ? "border-[#0B4F8A] bg-[#0B4F8A] text-white shadow-xs"
+                                : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                                }`}
+                        >
+                            {f.label}
+                        </button>
+                    );
+                })}
             </div>
 
             {(error || errorDetalle) && (
@@ -566,7 +535,7 @@ export default function SampleSetsAdminPage({ sesion }) {
                             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs">
                                 <div>
                                     <p className="font-semibold text-slate-900">
-                                        Archivo CSV de exportación (Escenario 13)
+                                        Archivo CSV de exportación
                                     </p>
                                     <p className="mt-0.5 text-[11px] text-slate-500">
                                         {sampleSetDetalle.csv_path
@@ -601,7 +570,7 @@ export default function SampleSetsAdminPage({ sesion }) {
                                         {sampleSetDetalle.estado === "abierto"
                                             ? "Se habilita automáticamente al cerrar el lote junto con el CSV."
                                             : sampleSetDetalle.autorizado_para_envio
-                                              ? "Autorizado directamente tras generar el CSV (integración con Ministerio de Salud omitida temporalmente)."
+                                              ? "Autorizado"
                                               : "Pendiente de generación del CSV del lote."}
                                     </p>
                                 </div>
