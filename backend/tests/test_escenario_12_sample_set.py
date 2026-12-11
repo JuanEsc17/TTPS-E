@@ -502,3 +502,118 @@ def test_aviso_admin_por_cierre_sample_set_normal_y_pompe_urgente(app, client, s
     assert aviso_ss is not None
     assert "POMPE URGENTE" in aviso_ss["mensaje"]
     assert "(3/10" in aviso_ss["mensaje"]
+
+
+def test_llegada_conjunta_pompe_urgente_primero_y_normal_agrupa_en_mismo_sample_set(
+    app, client, session
+):
+    """Si Pompe urgente llega en el mismo viaje antes que una normal, ambas comparten y cierran 1 solo SampleSet."""
+    base = _preparar_actores(session)
+    centro_2 = CentroExtraccion(
+        nombre="Centro Lab 12 Secundario",
+        direccion="Calle 50 Nro 200",
+        provincia="Buenos Aires",
+        latitud=-34.91,
+        longitud=-57.96,
+    )
+    session.add(centro_2)
+    session.flush()
+
+    ahora = datetime.now()
+    estudios_creados: list[Estudio] = []
+    for idx, (es_pompe, centro_item) in enumerate(
+        [(True, base["centro"]), (False, centro_2)], start=1
+    ):
+        u_pac = Usuario(
+            email=f"pac.ss12.junto.{idx}@mail.com",
+            password_hash="hash",
+            rol=Rol.PACIENTE,
+            nombre="Paciente",
+            apellido=f"Junto{idx}",
+            telefono=f"118800{idx:03d}",
+        )
+        session.add(u_pac)
+        session.flush()
+
+        pac = Paciente(
+            usuario_id=u_pac.id,
+            medico_id=base["medico"].id,
+            dni=f"59900{idx:03d}",
+            fecha_nacimiento=date(2026, 10, 1) if es_pompe else date(1992, 4, 10),
+            diagnostico_presuntivo_id=base["patologia"].id,
+            historia_clinica=f"HC-J-{idx}",
+            tipo_sospecha="clinica",
+        )
+        session.add(pac)
+        session.flush()
+
+        est = Estudio(
+            paciente_id=pac.id,
+            medico_id=base["medico"].id,
+            patologia_sospechada_id=base["patologia"].id,
+            estado=EstadoEstudio.EN_CAMINO_LAB_CENTRAL,
+            es_pompe_urgente=es_pompe,
+        )
+        session.add(est)
+        session.flush()
+
+        turno = Turno(
+            centro_id=centro_item.id,
+            paciente_id=pac.id,
+            estudio_id=est.id,
+            inicio=ahora - timedelta(hours=2),
+            activo=True,
+            asistio=True,
+        )
+        session.add(turno)
+        session.flush()
+
+        session.add(
+            Muestra(
+                estudio_id=est.id,
+                turno_id=turno.id,
+                tomada_en=ahora - timedelta(hours=1),
+            )
+        )
+        estudios_creados.append(est)
+
+    orden = OrdenDelDia(transportista_id=base["transp"].id, fecha=date(2026, 11, 19))
+    session.add(orden)
+    session.flush()
+    session.add(
+        OrdenDelDiaParada(
+            orden_id=orden.id,
+            centro_id=base["centro"].id,
+            posicion=1,
+            retirada_en=ahora - timedelta(minutes=25),
+        )
+    )
+    session.add(
+        OrdenDelDiaParada(
+            orden_id=orden.id,
+            centro_id=centro_2.id,
+            posicion=2,
+            retirada_en=ahora - timedelta(minutes=15),
+        )
+    )
+    session.commit()
+
+    resp = client.post(
+        f"/api/logistica/ordenes-del-dia/{orden.id}/llegada-laboratorio-central",
+        headers=_auth_header_para(app, base["u_transp"]),
+        json={},
+    )
+    assert resp.status_code == 200
+    data = resp.get_json()["data"]
+    assert len(data["muestras_recibidas_ids"]) == 2
+    assert len(data["sample_sets_afectados_ids"]) == 1
+
+    lotes = session.scalars(select(SampleSet).order_by(SampleSet.id.asc())).all()
+    assert len(lotes) == 1
+    assert lotes[0].estado == EstadoSampleSet.CERRADO
+    assert lotes[0].es_pompe_urgente is True
+    assert len(lotes[0].muestras) == 2
+
+    for est in estudios_creados:
+        session.refresh(est)
+        assert est.estado == EstadoEstudio.EN_ESPERA_RETIRO
