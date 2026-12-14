@@ -197,6 +197,30 @@ export default function SolicitarTurnoPage({ sesion }) {
         [misEstudios, estudioSeleccionadoId]
     );
 
+    const turnosActivosPacientePorClave = useMemo(() => {
+        const mapa = new Map();
+        for (const est of misEstudios) {
+            if (est.estudio_id === estudioSeleccionadoId || !est.turno_activo?.inicio) {
+                continue;
+            }
+            const clave = est.turno_activo.inicio.slice(0, 16);
+            mapa.set(clave, {
+                estudioId: est.estudio_id,
+                centroNombre:
+                    est.turno_activo.centro?.nombre ||
+                    `Centro #${est.turno_activo.centro_id}`,
+                hora: formatearHoraDeIso(est.turno_activo.inicio),
+                fecha: est.turno_activo.inicio.slice(0, 10),
+            });
+        }
+        return mapa;
+    }, [misEstudios, estudioSeleccionadoId]);
+
+    const conflictoHorarioSeleccionado = useMemo(() => {
+        if (!slotSeleccionadoIso) return null;
+        return turnosActivosPacientePorClave.get(slotSeleccionadoIso.slice(0, 16)) || null;
+    }, [slotSeleccionadoIso, turnosActivosPacientePorClave]);
+
     const turnoActivo = estudioActual?.turno_activo || null;
     const puedeReservarEstudio = Boolean(estudioActual?.habilitado_para_turno && !turnoActivo);
     const fechaFueraDeRango = Boolean(
@@ -310,6 +334,12 @@ export default function SolicitarTurnoPage({ sesion }) {
         }
         if (!centroSeleccionadoId || !slotSeleccionadoIso) {
             setError("Seleccioná un centro de extracción y un horario disponible.");
+            return;
+        }
+        if (conflictoHorarioSeleccionado) {
+            setError(
+                `No podés reservar este horario: ya tenés otro turno el ${conflictoHorarioSeleccionado.fecha.split("-").reverse().join("/")} a las ${conflictoHorarioSeleccionado.hora} hs en ${conflictoHorarioSeleccionado.centroNombre} (Estudio #${conflictoHorarioSeleccionado.estudioId}).`
+            );
             return;
         }
 
@@ -913,6 +943,24 @@ export default function SolicitarTurnoPage({ sesion }) {
                                             Solo podés elegir fechas desde hoy hasta 4 meses después ({fechaMaxima}).
                                         </p>
                                     )}
+
+                                    {conflictoHorarioSeleccionado && (
+                                        <div
+                                            role="alert"
+                                            className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900"
+                                        >
+                                            <strong>Horario no disponible para vos:</strong> ya tenés otro turno reservado el{" "}
+                                            <strong>
+                                                {conflictoHorarioSeleccionado.fecha
+                                                    .split("-")
+                                                    .reverse()
+                                                    .join("/")}
+                                            </strong>{" "}
+                                            a las <strong>{conflictoHorarioSeleccionado.hora} hs</strong> en{" "}
+                                            <strong>{conflictoHorarioSeleccionado.centroNombre}</strong> (Estudio #
+                                            {conflictoHorarioSeleccionado.estudioId}). Elegí otro horario o cancelá el turno anterior.
+                                        </div>
+                                    )}
                                 </div>
 
                                 {/* Grilla de slots disponibles */}
@@ -963,6 +1011,11 @@ export default function SolicitarTurnoPage({ sesion }) {
                                                         {grupo.horas.map((hora) => {
                                                             const isoLibre = mapaSlotsPorHora.get(hora);
                                                             const disponible = Boolean(isoLibre);
+                                                            const conflictoOtroTurno = disponible
+                                                                ? turnosActivosPacientePorClave.get(
+                                                                      isoLibre.slice(0, 16)
+                                                                  ) || null
+                                                                : null;
                                                             const elegido =
                                                                 disponible &&
                                                                 slotSeleccionadoIso === isoLibre;
@@ -972,20 +1025,29 @@ export default function SolicitarTurnoPage({ sesion }) {
                                                                     key={hora}
                                                                     type="button"
                                                                     disabled={!disponible}
-                                                                    onClick={() =>
-                                                                        setSlotSeleccionadoIso(isoLibre)
-                                                                    }
+                                                                    onClick={() => {
+                                                                        setSlotSeleccionadoIso(
+                                                                            isoLibre
+                                                                        );
+                                                                        setError("");
+                                                                    }}
                                                                     title={
-                                                                        disponible
-                                                                            ? `Seleccionar ${hora} hs`
-                                                                            : "Horario ocupado"
+                                                                        !disponible
+                                                                            ? "Horario ocupado"
+                                                                            : conflictoOtroTurno
+                                                                                ? `Ya tenés turno a las ${hora} hs en ${conflictoOtroTurno.centroNombre} (Estudio #${conflictoOtroTurno.estudioId})`
+                                                                                : `Seleccionar ${hora} hs`
                                                                     }
                                                                     className={`rounded-lg border py-1.5 text-xs font-semibold transition ${
-                                                                        elegido
-                                                                            ? "border-[#0B4F8A] bg-gradient-to-r from-[#0B4F8A] to-[#0E7490] text-white shadow-xs"
-                                                                            : disponible
-                                                                                ? "border-slate-200 bg-white text-slate-700 hover:border-[#0B4F8A] hover:bg-[#EAF2FA]/60"
-                                                                                : "cursor-not-allowed border-slate-100 bg-slate-100/70 text-slate-300 line-through"
+                                                                        elegido && conflictoOtroTurno
+                                                                            ? "border-amber-600 bg-amber-600 text-white shadow-xs"
+                                                                            : elegido
+                                                                                ? "border-[#0B4F8A] bg-gradient-to-r from-[#0B4F8A] to-[#0E7490] text-white shadow-xs"
+                                                                                : conflictoOtroTurno
+                                                                                    ? "border-amber-300 bg-amber-50/90 text-amber-800 hover:border-amber-500 hover:bg-amber-100/80"
+                                                                                    : disponible
+                                                                                        ? "border-slate-200 bg-white text-slate-700 hover:border-[#0B4F8A] hover:bg-[#EAF2FA]/60"
+                                                                                        : "cursor-not-allowed border-slate-100 bg-slate-100/70 text-slate-300 line-through"
                                                                     }`}
                                                                 >
                                                                     {hora}
@@ -995,6 +1057,24 @@ export default function SolicitarTurnoPage({ sesion }) {
                                                     </div>
                                                 </div>
                                             ))}
+                                        </div>
+                                    )}
+
+                                    {conflictoHorarioSeleccionado && (
+                                        <div
+                                            role="alert"
+                                            className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900"
+                                        >
+                                            <strong>Horario no disponible para vos:</strong> ya tenés otro turno reservado el{" "}
+                                            <strong>
+                                                {conflictoHorarioSeleccionado.fecha
+                                                    .split("-")
+                                                    .reverse()
+                                                    .join("/")}
+                                            </strong>{" "}
+                                            a las <strong>{conflictoHorarioSeleccionado.hora} hs</strong> en{" "}
+                                            <strong>{conflictoHorarioSeleccionado.centroNombre}</strong> (Estudio #
+                                            {conflictoHorarioSeleccionado.estudioId}). Elegí otro horario o cancelá el turno anterior.
                                         </div>
                                     )}
                                 </div>
@@ -1043,7 +1123,8 @@ export default function SolicitarTurnoPage({ sesion }) {
                                             confirmando ||
                                             !puedeReservar ||
                                             !centroSeleccionadoId ||
-                                            !slotSeleccionadoIso
+                                            !slotSeleccionadoIso ||
+                                            Boolean(conflictoHorarioSeleccionado)
                                         }
                                         onClick={handleConfirmarTurno}
                                         className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#0B4F8A] to-[#0E7490] px-5 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:from-[#093E6D] hover:to-[#0B5E75] disabled:cursor-not-allowed disabled:opacity-50"

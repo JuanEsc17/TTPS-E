@@ -55,6 +55,7 @@
   3. `estudio.estado == EstadoEstudio.REMUESTREO_REQUERIDO`, **o**
   4. `estudio.estado == EstadoEstudio.TURNO_SACADO`, no tiene ningún `Turno` futuro con `activo == True` y `asistio is None` (porque el turno anterior ya pasó y fue marcado con `asistio == False`), y `estudio.ausencias < 5`.
 - No existe otro `Turno` con `activo == True` y `asistio is None` para ese mismo `estudio_id`.
+- El `Paciente` no posee otro `Turno` activo (`activo == True` y `asistio is None`) para otro `Estudio` en esa misma fecha y hora (`inicio`), aunque sea en otro `Centro de extracción`.
 
 ---
 
@@ -73,7 +74,7 @@
 **Action**:
 1. Verifica que el usuario autenticado tenga `Usuario.rol == Rol.PACIENTE` y sea el titular del `Estudio` (`estudio.paciente.usuario_id == usuario_actual.id`).
 2. Carga el `Estudio` con `SELECT ... FOR UPDATE` y verifica que esté habilitado para sacar turno (`AUTORIZADO` sin saldo pendiente —`Pago` vigente en `PAGADO`/`PARCIAL` si tiene pagos registrados—, `CREADO` con `Pago` vigente `anulado == False` y `estado in (EstadoPago.PAGADO, EstadoPago.PARCIAL)`, `REMUESTREO_REQUERIDO`, o `TURNO_SACADO` tras ausencia con `ausencias < 5` y sin turno activo pendiente).
-3. Verifica que el `Estudio` no tenga ya un `Turno` activo pendiente de asistencia (`activo == True` y `asistio is None`).
+3. Verifica que el `Estudio` no tenga ya un `Turno` activo pendiente de asistencia (`activo == True` y `asistio is None`) y que el `Paciente` no tenga ya otro `Turno` activo en la misma fecha y horario (`inicio`) en otro centro/estudio.
 4. Verifica que `centro_id` exista en `centros_extraccion`.
 5. Valida las reglas de negocio del horario `inicio`:
    - Debe ser futuro (`inicio > ahora`).

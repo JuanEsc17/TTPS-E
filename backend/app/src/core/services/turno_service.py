@@ -375,6 +375,27 @@ class TurnoService:
         if turno_activo:
             return None, "El estudio ya posee un turno activo reservado.", 409
 
+        # 6.1. Validar que el paciente no tenga otro turno activo a la misma hora (aunque sea en otro centro)
+        turno_superpuesto = TurnoRepo.buscar_turno_activo_de_paciente_en_horario(
+            estudio.paciente_id,
+            inicio,
+        )
+        if turno_superpuesto:
+            nombre_centro = (
+                turno_superpuesto.centro.nombre
+                if turno_superpuesto.centro
+                else f"Centro #{turno_superpuesto.centro_id}"
+            )
+            return (
+                None,
+                (
+                    f"Ya tenés otro turno reservado el {inicio.strftime('%d/%m/%Y')} "
+                    f"a las {inicio.strftime('%H:%M')} hs en {nombre_centro} "
+                    f"(Estudio #{turno_superpuesto.estudio_id}). Elegí otro horario."
+                ),
+                409,
+            )
+
         # 7. Reserva atomica, cambio de estado y generacion de avisos
         try:
             turno = TurnoRepo.crear_turno(
