@@ -29,7 +29,8 @@ const OPCIONES_RESULTADO = [
     {
         valor: "autorizada",
         titulo: "Autorizada",
-        detalle: "Se informa a la obra social; pasa a Autorizado, se registra el pago y el paciente puede sacar turno.",
+        detalle:
+            "Se informa a la obra social; pasa a Autorizado y se descuenta su cobertura. Si cubre el 100%, el paciente ya puede sacar turno; si queda saldo pendiente, deberá pagarlo desde el portal.",
         clase: "border-emerald-500 bg-emerald-50",
     },
     {

@@ -4,10 +4,32 @@ import { loginRequest } from "../api/auth"
 import FondoAdn from "../components/FondoAdn";
 import LogoAdn from "../components/LogoAdn";
 
+const ROLES_POR_PREFIJO = [
+    ["/paciente/", ["paciente"]],
+    ["/chatbot", ["paciente"]],
+    ["/medico/", ["medico", "gerente_medico"]],
+    ["/gerencia/", ["gerente_medico"]],
+    ["/administracion/", ["administrativo"]],
+    ["/bioinformatica/", ["bioinformatico"]],
+    ["/transporte/", ["transportista"]],
+    ["/admin/", ["admin_general"]],
+    ["/auditoria", ["medico", "gerente_medico", "administrativo", "admin_general"]],
+    ["/seguimiento-vus", ["paciente", "medico", "gerente_medico", "administrativo", "admin_general"]],
+]
+
 function rutaInternaSegura(ruta) {
     return typeof ruta === "string" && ruta.startsWith("/") && !ruta.startsWith("//") && ruta !== "/login"
         ? ruta
         : null
+}
+
+function destinoParaSesion(destinoRetorno, sesionData) {
+    const rutaInicio = sesionData?.ruta_inicio || "/login"
+    if (!destinoRetorno) return rutaInicio
+    const rol = sesionData?.usuario?.rol
+    const regla = ROLES_POR_PREFIJO.find(([prefijo]) => destinoRetorno.startsWith(prefijo))
+    if (regla && !regla[1].includes(rol)) return rutaInicio
+    return destinoRetorno
 }
 
 export default function LoginPage({ sesion, onSesion }) {
@@ -21,7 +43,7 @@ export default function LoginPage({ sesion, onSesion }) {
     const [cargando, setCargando] = useState(false)
 
     if (sesion?.access_token) {
-        return <Navigate to={destinoRetorno || sesion.ruta_inicio || "/login"} replace />
+        return <Navigate to={destinoParaSesion(destinoRetorno, sesion)} replace />
     }
 
     async function handleSubmit(e) {
@@ -53,7 +75,7 @@ export default function LoginPage({ sesion, onSesion }) {
             }
 
             onSesion(data)
-            navigate(destinoRetorno || data.ruta_inicio, { replace: true })
+            navigate(destinoParaSesion(destinoRetorno, data), { replace: true })
         } catch (err) {
             setError(err.message)
         } finally {

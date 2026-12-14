@@ -328,8 +328,15 @@ class SampleSetService:
                 lotes_vistos.add(lote.id)
                 lotes_afectados.append(lote)
 
+        # En una misma entrega, procesar primero muestras normales para que una Pompe urgente
+        # aproveche el lote abierto con todas las muestras recibidas juntas antes de cerrarlo.
+        muestras_ordenadas = sorted(
+            muestras,
+            key=lambda m: (bool(m.estudio and m.estudio.es_pompe_urgente), m.id),
+        )
+
         try:
-            for muestra in muestras:
+            for muestra in muestras_ordenadas:
                 if muestra.sample_set_id is not None:
                     lote_existente = SampleSetRepo.obtener_por_id(muestra.sample_set_id)
                     if lote_existente is not None:
@@ -389,10 +396,7 @@ class SampleSetService:
                 )
                 _recordar_lote(lote_actual)
 
-                if (
-                    len(lote_actual.muestras) >= MUESTRAS_POR_SAMPLE_SET
-                    or lote_actual.es_pompe_urgente
-                ):
+                if len(lote_actual.muestras) >= MUESTRAS_POR_SAMPLE_SET:
                     cls._cerrar_sample_set_en_tx(
                         lote_actual,
                         marca_tiempo=marca_tiempo,
@@ -401,6 +405,16 @@ class SampleSetService:
                         csvs_generados=csvs_locales,
                     )
                     lote_actual = None
+
+            if lote_actual is not None and lote_actual.es_pompe_urgente:
+                cls._cerrar_sample_set_en_tx(
+                    lote_actual,
+                    marca_tiempo=marca_tiempo,
+                    usuario_id=usuario_id,
+                    origen=origen,
+                    csvs_generados=csvs_locales,
+                )
+                lote_actual = None
         except Exception:
             if csvs_generados is None:
                 cls.limpiar_archivos_silencioso(csvs_locales)

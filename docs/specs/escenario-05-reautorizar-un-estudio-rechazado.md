@@ -208,7 +208,8 @@
 **Actor**: `service` (`autorizacion_service`) -> `repo` (`economia_repo`) + `clients` (`EmailClient`)
 **Action**: es el STEP 4 del 04:
 1. `Aviso` `CanalAviso.APP` para el `Paciente`:
-   - 5A: `"Su estudio #<id> fue reautorizado por la obra social. Ya puede solicitar su turno de extracción."`
+   - 5A con saldo `0.00`: `"Su estudio #<id> fue reautorizado por la obra social. Ya puede solicitar su turno de extracción."`
+   - 5A con saldo `> 0.00`: `"Su estudio #<id> fue reautorizado por la obra social (cobertura USD <cob>). Queda un saldo pendiente de pago de USD <saldo> para completar desde el portal."`
    - 5B: `"La obra social rechazó nuevamente su estudio #<id>. Motivo: <motivo>. Puede presentar otra demanda en PDF."`
 2. Mail no bloqueante. `Aviso` `CanalAviso.MAIL` con `enviado = True/False` según el resultado del envío.
 3. `EconomiaRepo.guardar_cambios()` -> `200 OK`.

@@ -148,7 +148,7 @@
      - `presupuesto_id = presupuesto.id`
      - `tipo = TipoPago.OBRA_SOCIAL`
      - `medio_pago = MedioPago.OBRA_SOCIAL`
-     - `estado = EstadoPago.PAGADO`
+     - `estado = EstadoPago.PAGADO` si `saldo_pendiente_usd == 0.00`, o `EstadoPago.PENDIENTE` si `saldo_pendiente_usd > 0.00`
      - `cantidad_cuotas = 1`
      - `monto_usd = monto_usd` (`cobertura_obra_social_usd` si cubre el 100%; `saldo_pendiente_usd` si resta coseguro)
      - `cupon_id = None`
@@ -177,7 +177,8 @@
 **Actor**: `service` (`economia_service`) -> `repo` (`usuario_repo`) + `clients` (`notificacion_client`)
 **Action**:
 1. Crea un `Aviso` en la tabla `avisos` para el `Paciente` (`usuario_id = estudio.paciente.usuario_id`):
-   - Si `AUTORIZADA`: `"Su estudio #<id> fue autorizado por la obra social. Ya puede solicitar su turno de extracción."`
+   - Si `AUTORIZADA` y `saldo_pendiente_usd == 0.00`: `"Su estudio #<id> fue autorizado por la obra social. Ya puede solicitar su turno de extracción."`
+   - Si `AUTORIZADA` y `saldo_pendiente_usd > 0.00`: `"Su estudio #<id> fue autorizado por la obra social (cobertura USD <cob>). Queda un saldo pendiente de pago de USD <saldo> para completar desde el portal."`
    - Si `RECHAZADA`: `"Su estudio #<id> fue rechazado por la obra social. Puede presentar una demanda con decisión judicial favorable en PDF para solicitar la reautorización."`
 2. Envía el correo electrónico correspondiente al `Paciente` y ejecuta `session.commit()`.
 **Timeout**: `4s`
@@ -189,7 +190,8 @@
 **Observable states during this step**:
   - **Customer/Actor (`Administrativo`) sees**: Confirmación `"Autorización registrada: Estudio #<id> ahora en estado <Autorizado|Rechazado>"`.
   - **Actor (`Paciente`) sees**:
-    - Si `Autorizado`: Botón `"Sacar turno"` habilitado en la vista de su `Estudio`.
+    - Si `Autorizado` con saldo `0.00`: Botón `"Sacar turno"` habilitado en la vista de su `Estudio`.
+    - Si `Autorizado` con saldo `> 0.00`: Botón `"Pagar saldo pendiente"` en la vista de su `Estudio` para elegir cuotas/cupón y abonar la diferencia en `MercadoPago` (Escenario 6).
     - Si `Rechazado`: Botón `"Cargar demanda judicial (PDF)"` habilitado (Escenario 5).
   - **Database**: Transacción confirmada en `autorizaciones`, `estudios`, `pagos` y `avisos`.
   - **Logs**: `[economia_service] STEP 4 completado estudio_id=<id> estado=<estado>`
@@ -260,9 +262,11 @@
       "pago_id": 88,
       "presupuesto_id": 33,
       "tipo": "obra_social",
-      "monto_usd": "560.00",
+      "estado": "pendiente",
+      "monto_usd": "112.00",
       "cobertura_obra_social_usd": "448.00",
       "descuento_cupon_usd": "0.00",
+      "saldo_pendiente_usd": "112.00",
       "anulado": false
     }
   }
@@ -364,7 +368,8 @@
 
 | Test | Trigger | Expected behavior |
 |---|---|---|
-| **TC-01: Happy path obra social autoriza el estudio** | `POST /api/v1/estudios/{id}/autorizaciones` con `{"resultado": "autorizada"}` por un `Administrativo` sobre un estudio en `Pendiente de autorización`. | Retorna `200 OK`; `Estudio.estado == EstadoEstudio.AUTORIZADO`; `Autorizacion.resultado == ResultadoAutorizacion.AUTORIZADA`; se crea `Pago` con `tipo = TipoPago.OBRA_SOCIAL` y `cobertura_obra_social_usd > 0`; se crea `Aviso` al `Paciente`. |
+| **TC-01: Happy path obra social autoriza con cobertura parcial (80%)** | `POST /api/v1/estudios/{id}/autorizaciones` con `{"resultado": "autorizada"}` por un `Administrativo` sobre un estudio en `Pendiente de autorización` con cobertura 80% sobre USD 500. | Retorna `200 OK`; `Estudio.estado == EstadoEstudio.AUTORIZADO`; `Autorizacion.resultado == ResultadoAutorizacion.AUTORIZADA`; se crea `Pago` con `tipo = TipoPago.OBRA_SOCIAL`, `estado = EstadoPago.PENDIENTE`, `cobertura_obra_social_usd = 400.00`, `monto_usd = 100.00`, `saldo_pendiente_usd = 100.00`; el turno NO queda habilitado hasta pagar el saldo; se crea `Aviso` informando el saldo pendiente. |
+| **TC-01b: Happy path obra social autoriza con cobertura 100%** | `POST /api/v1/estudios/{id}/autorizaciones` con `{"resultado": "autorizada"}` cuando la API confirma cobertura `100%`. | Retorna `200 OK`; `Estudio.estado == EstadoEstudio.AUTORIZADO`; `Pago` con `estado = EstadoPago.PAGADO`, `cobertura_obra_social_usd = 500.00`, `saldo_pendiente_usd = 0.00`; habilita inmediatamente `Sacar turno` y envía `Aviso` correspondiente. |
 | **TC-02: Happy path obra social rechaza el estudio** | `POST /api/v1/estudios/{id}/autorizaciones` con `{"resultado": "rechazada"}` por un `Administrativo`. | Retorna `200 OK`; `Estudio.estado == EstadoEstudio.RECHAZADO`; `Autorizacion.resultado == ResultadoAutorizacion.RECHAZADA`; 0 filas creadas en `pagos`; se crea `Aviso` informando el rechazo. |
 | **TC-03: El cupón no se aplica al autorizar** | `POST /api/v1/estudios/{id}/autorizaciones` con `{"resultado": "autorizada", "codigo_cupon": "CUPON20"}`. | Retorna `200 OK`; se ignora `codigo_cupon`: `descuento_cupon_usd == 0.00`, `cupon_id is None`, `Cupon.usado == False` y no se llama a la `API de cupones`. |
 | **TC-04: Paciente selecciona obra social desde estado Creado** | `POST /api/v1/estudios/{id}/obra-social` con `{"obra_social_id": 5}` por el `Paciente` titular. | Retorna `200 OK`; `Estudio.estado` cambia de `Creado` a `Pendiente de autorización` y se crea `Autorizacion` en `PENDIENTE`. |

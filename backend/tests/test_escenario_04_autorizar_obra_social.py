@@ -28,6 +28,7 @@ from src.core.models.enums import (
 from src.core.models.estudios import Estudio
 from src.core.models.usuarios import Aviso
 from src.core.services.seguridad import SCOPE_ACCESO_COMPLETO, emitir_token
+from src.core.services.turno_service import TurnoService
 
 
 def _auth(app, usuario: Usuario) -> dict[str, str]:
@@ -120,6 +121,7 @@ def datos(session):
 
 
 def test_tc01_obra_social_autoriza(app, client, session, datos, mocks):
+    """Cobertura parcial (80% de 500): deja saldo pendiente de USD 100 para pagar en Esc. 06."""
     est = datos["pendiente"]
     resp = client.post(_url(est.id), headers=_auth(app, datos["u_admin"]),
                        json={"resultado": "autorizada"})
@@ -128,10 +130,13 @@ def test_tc01_obra_social_autoriza(app, client, session, datos, mocks):
     body = resp.get_json()["data"]
     assert body["estado_estudio"] == "Autorizado"
     assert body["pago"]["cobertura_obra_social_usd"] == "400.00"
-    assert body["pago"]["monto_usd"] == "500.00"
+    assert body["pago"]["monto_usd"] == "100.00"
+    assert body["pago"]["saldo_pendiente_usd"] == "100.00"
+    assert body["pago"]["estado"] == "pendiente"
 
     session.expire_all()
-    assert session.get(Estudio, est.id).estado == EstadoEstudio.AUTORIZADO
+    est_db = session.get(Estudio, est.id)
+    assert est_db.estado == EstadoEstudio.AUTORIZADO
     aut = session.scalars(select(Autorizacion).where(Autorizacion.estudio_id == est.id)).one()
     assert aut.resultado == ResultadoAutorizacion.AUTORIZADA
     assert aut.registrada_por_id == datos["u_admin"].id
@@ -139,11 +144,36 @@ def test_tc01_obra_social_autoriza(app, client, session, datos, mocks):
     mocks["obra_social"].simular_autorizacion.assert_called_once()
     [pago] = _pagos_de(session, est.id)
     assert (pago.tipo, pago.medio_pago, pago.estado) == (
-        TipoPago.OBRA_SOCIAL, MedioPago.OBRA_SOCIAL, EstadoPago.PAGADO)
-    assert session.scalar(select(func.count()).select_from(Aviso).where(
-        Aviso.usuario_id == datos["u_pac"].id, Aviso.canal == CanalAviso.APP)) == 1
+        TipoPago.OBRA_SOCIAL, MedioPago.OBRA_SOCIAL, EstadoPago.PENDIENTE)
+    assert TurnoService.estudio_admite_nuevo_turno(est_db) is False
+    aviso = session.scalars(select(Aviso).where(
+        Aviso.usuario_id == datos["u_pac"].id, Aviso.canal == CanalAviso.APP)).one()
+    assert "saldo pendiente de pago" in aviso.mensaje
     assert session.scalar(select(func.count()).select_from(RegistroModificacion).where(
         RegistroModificacion.entidad_id == est.id)) >= 1
+
+
+def test_tc01b_obra_social_autoriza_cobertura_100_habilita_turno(app, client, session, datos, mocks):
+    """Cobertura 100%: el pago queda PAGADO y habilita inmediatamente sacar turno."""
+    mocks["solicitud"]["porcentaje"] = 100
+    est = datos["pendiente"]
+    resp = client.post(_url(est.id), headers=_auth(app, datos["u_admin"]),
+                       json={"resultado": "autorizada"})
+
+    assert resp.status_code == 200
+    pago_data = resp.get_json()["data"]["pago"]
+    assert pago_data["cobertura_obra_social_usd"] == "500.00"
+    assert pago_data["saldo_pendiente_usd"] == "0.00"
+    assert pago_data["estado"] == "pagado"
+
+    session.expire_all()
+    est_db = session.get(Estudio, est.id)
+    [pago] = _pagos_de(session, est.id)
+    assert pago.estado == EstadoPago.PAGADO
+    assert TurnoService.estudio_admite_nuevo_turno(est_db) is True
+    aviso = session.scalars(select(Aviso).where(
+        Aviso.usuario_id == datos["u_pac"].id, Aviso.canal == CanalAviso.APP)).one()
+    assert "solicitar su turno" in aviso.mensaje
 
 
 def test_tc02_obra_social_rechaza(app, client, session, datos):

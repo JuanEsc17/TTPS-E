@@ -3,7 +3,6 @@ import { Link } from "react-router-dom";
 import {
     altaEstudioRequest,
     buscarGenesManualesRequest,
-    listarObrasSocialesRequest,
     obtenerGenesPatologiaRequest,
 } from "../api/estudios";
 import { listarPacientesRequest, listarPatologiasRequest } from "../api/pacientes";
@@ -13,12 +12,10 @@ export default function AltaEstudioPage({ sesion }) {
 
     const [pacientes, setPacientes] = useState([]);
     const [patologias, setPatologias] = useState([]);
-    const [obrasSociales, setObrasSociales] = useState([]);
     const [cargando, setCargando] = useState(true);
 
     const [pacienteId, setPacienteId] = useState("");
     const [patologiaId, setPatologiaId] = useState("");
-    const [obraSocialId, setObraSocialId] = useState("");
     const [quiereSecundarios, setQuiereSecundarios] = useState(false);
 
     // Genes
@@ -43,12 +40,10 @@ export default function AltaEstudioPage({ sesion }) {
         Promise.all([
             listarPacientesRequest(token),
             listarPatologiasRequest(token),
-            listarObrasSocialesRequest(token).catch(() => []),
         ])
-            .then(([pacs, pats, osList]) => {
+            .then(([pacs, pats]) => {
                 setPacientes(pacs || []);
                 setPatologias(pats || []);
-                setObrasSociales(osList || []);
                 if (pacs?.length > 0) {
                     setPacienteId(String(pacs[0].paciente_id));
                     setPatologiaId(String(pacs[0].diagnostico_presuntivo_id || pats?.[0]?.id || ""));
@@ -138,7 +133,6 @@ export default function AltaEstudioPage({ sesion }) {
                 paciente_id: Number(pacienteId),
                 patologia_sospechada_id: Number(patologiaId),
                 quiere_hallazgos_secundarios: quiereSecundarios,
-                obra_social_id: obraSocialId ? Number(obraSocialId) : null,
                 genes_patologia_simbolos: genesPatSeleccionados,
                 genes_manuales_simbolos: genesManuales,
             });
@@ -228,9 +222,9 @@ export default function AltaEstudioPage({ sesion }) {
                         <div className="h-1.5 w-full bg-gradient-to-r from-[#062846] via-[#0B4F8A] to-[#0891B2]" />
                         <div className="space-y-4 p-6">
                             <h2 className="text-sm font-semibold text-slate-900">
-                                1. Paciente, patología y cobertura
+                                1. Paciente y patología
                             </h2>
-                            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                                 <div>
                                     <label className="mb-1 block text-xs font-medium text-slate-700">Paciente</label>
                                     <select
@@ -258,21 +252,6 @@ export default function AltaEstudioPage({ sesion }) {
                                     >
                                         {patologias.map((pat) => (
                                             <option key={pat.id} value={pat.id}>{pat.nombre}</option>
-                                        ))}
-                                    </select>
-                                </div>
-                                <div>
-                                    <label className="mb-1 block text-xs font-medium text-slate-700">Cobertura / Obra social</label>
-                                    <select
-                                        value={obraSocialId}
-                                        onChange={(e) => setObraSocialId(e.target.value)}
-                                        className="campo-clinico"
-                                    >
-                                        <option value="">Particular (sin obra social)</option>
-                                        {obrasSociales.map((os) => (
-                                            <option key={os.id} value={os.id}>
-                                                {os.nombre} ({os.porcentaje_cobertura}%)
-                                            </option>
                                         ))}
                                     </select>
                                 </div>
