@@ -160,20 +160,21 @@ def test_tc02_obra_social_rechaza(app, client, session, datos):
     assert "rechazado" in aviso.mensaje
 
 
-def test_tc03_cupon_acumulable(app, client, session, datos, mocks):
+def test_tc03_cupon_no_se_aplica_al_autorizar(app, client, session, datos, mocks):
+    """v1.5: el cupon lo aplica el Paciente al pagar (Esc. 06); si llega codigo_cupon, se ignora."""
     est = datos["pendiente"]
     resp = client.post(_url(est.id), headers=_auth(app, datos["u_admin"]),
                        json={"resultado": "autorizada", "codigo_cupon": "CUPON20"})
 
     assert resp.status_code == 200
     pago = resp.get_json()["data"]["pago"]
-    # cobertura 400; cupon 20% = 100 -> min(500-400, 100) = 100
     assert pago["cobertura_obra_social_usd"] == "400.00"
-    assert pago["descuento_cupon_usd"] == "100.00"
-    assert pago["monto_usd"] == "400.00"
+    assert pago["descuento_cupon_usd"] == "0.00"
+    assert pago["saldo_pendiente_usd"] == "100.00"
     session.expire_all()
-    assert session.get(Cupon, datos["cupon"].id).usado is True
-    mocks["cupones"].canjear_cupon.assert_called_once()
+    assert session.get(Cupon, datos["cupon"].id).usado is False
+    assert _pagos_de(session, est.id)[0].cupon_id is None
+    mocks["cupones"].canjear_cupon.assert_not_called()
 
 
 def test_tc04_paciente_selecciona_obra_social(app, client, session, datos):
@@ -226,21 +227,6 @@ def test_resultado_invalido_422(app, client, datos):
                        json={"resultado": "pendiente"})
     assert resp.status_code == 422
     assert resp.get_json()["code"] == "DATOS_AUTORIZACION_INVALIDOS"
-
-
-def test_api_cupones_caida_hace_rollback(app, client, session, datos, mocks):
-    mocks["cupones"].canjear_cupon.side_effect = OSError("timeout")
-    est = datos["pendiente"]
-    resp = client.post(_url(est.id), headers=_auth(app, datos["u_admin"]),
-                       json={"resultado": "autorizada", "codigo_cupon": "CUPON20"})
-
-    assert resp.status_code == 502
-    assert resp.get_json()["code"] == "CUPONES_API_UNAVAILABLE"
-    assert mocks["cupones"].canjear_cupon.call_count == 3      # 1 intento + 2 reintentos
-    session.expire_all()
-    assert session.get(Estudio, est.id).estado == EstadoEstudio.PENDIENTE_AUTORIZACION
-    assert _pagos_de(session, est.id) == []
-    assert session.get(Cupon, datos["cupon"].id).usado is False
 
 
 def test_mail_caido_no_revierte_autorizacion(app, client, session, datos, mocks):

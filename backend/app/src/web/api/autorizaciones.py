@@ -38,7 +38,6 @@ def registrar_autorizacion(estudio_id: int) -> tuple[Any, int]:
         usuario_actual_id=g.usuario_actual.id,
         resultado=datos["resultado"],
         motivo_rechazo=datos["motivo_rechazo"],
-        codigo_cupon=datos["codigo_cupon"],
         demanda_id=datos["demanda_id"],
         porcentaje_cobertura=datos["porcentaje_cobertura"],
     )
