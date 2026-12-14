@@ -11,6 +11,7 @@ import time
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
+from uuid import uuid4
 
 from sqlalchemy.exc import SQLAlchemyError
 from src.clients import ClienteError, EmailClient, ObraSocialClient
@@ -190,7 +191,9 @@ class AutorizacionService:
                 mensaje=cuerpo,
                 destinatarios=[u_pac.email],
                 referencia=f"AUTORIZACION-{estudio.id}",
-                idempotency_key=f"autorizacion-{autorizacion.id}",
+                # Sufijo aleatorio: los ids se repiten al resetear la BD y la API de mail rechaza
+                # (409) una clave ya usada con otro contenido.
+                idempotency_key=f"autorizacion-{autorizacion.id}-{uuid4().hex[:12]}",
             )
             return True
         except (ClienteError, OSError) as exc:

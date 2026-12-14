@@ -228,7 +228,9 @@ class EconomiaService:
                 mensaje=cuerpo,
                 destinatarios=[u_pac.email],
                 referencia=f"PRESUPUESTO-{presupuesto.id}",
-                idempotency_key=f"presupuesto-{presupuesto.id}",
+                # Sufijo aleatorio: los ids se repiten al resetear la BD y la API de mail rechaza
+                # (409) una clave ya usada con otro contenido.
+                idempotency_key=f"presupuesto-{presupuesto.id}-{uuid4().hex[:12]}",
             )
         except (ClienteError, OSError) as exc:
             logger.error("[economia_service] mail de presupuesto fallido estudio_id=%s: %s",
@@ -728,7 +730,7 @@ class EconomiaService:
                 mensaje=cuerpo,
                 destinatarios=[u_pac.email],
                 referencia=f"PAGO-{pago.id}",
-                idempotency_key=f"pago-confirmado-{pago.id}",
+                idempotency_key=f"pago-confirmado-{pago.id}-{uuid4().hex[:12]}",
             )
             return True
         except (ClienteError, OSError) as exc:
