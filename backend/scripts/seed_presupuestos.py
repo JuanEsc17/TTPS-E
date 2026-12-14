@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal
 
 from sqlalchemy import delete, select
 from src import create_app
@@ -18,7 +17,6 @@ from src.core.models import (
     Gen,
     Medico,
     Muestra,
-    ObraSocial,
     OrigenGen,
     Paciente,
     Pago,
@@ -51,31 +49,31 @@ CASOS_PRESUPUESTO: list[dict] = [
         "email": "seed.presupuesto1@exoma.test", "nombre": "Valentina", "apellido": "Rios",
         "dni": "62200101", "fecha_nacimiento": date(1990, 4, 12),
         "patologia": "Enfermedad de Fabry", "patologia_desc": "Patologia lisosomal de almacenamiento.",
-        "genes": 4, "obra_social": False, "es_pompe_urgente": False, "dias_desde_alta": 3,
+        "genes": 4, "es_pompe_urgente": False, "dias_desde_alta": 3,
     },
     {   # Particular con 8 genes -> USD 590 (500 + 3 x 30)
         "email": "seed.presupuesto2@exoma.test", "nombre": "Joaquin", "apellido": "Ferreyra",
         "dni": "62200102", "fecha_nacimiento": date(1985, 11, 2),
         "patologia": "Enfermedad de Gaucher", "patologia_desc": "Patologia lisosomal por deficit de glucocerebrosidasa.",
-        "genes": 8, "obra_social": False, "es_pompe_urgente": False, "dias_desde_alta": 5,
+        "genes": 8, "es_pompe_urgente": False, "dias_desde_alta": 5,
     },
-    {   # Con obra social y 6 genes -> USD 530 y pasa a Pendiente de autorizacion
+    {   # 6 genes -> USD 530; queda en Creado (la obra social la elige el paciente, Esc 04 subflujo A)
         "email": "seed.presupuesto3@exoma.test", "nombre": "Martina", "apellido": "Acosta",
         "dni": "62200103", "fecha_nacimiento": date(1996, 7, 21),
         "patologia": "Enfermedad de Fabry", "patologia_desc": "Patologia lisosomal de almacenamiento.",
-        "genes": 6, "obra_social": True, "es_pompe_urgente": False, "dias_desde_alta": 2,
+        "genes": 6, "es_pompe_urgente": False, "dias_desde_alta": 2,
     },
     {   # Pompe urgente (bebe < 4 meses): aparece primero en la bandeja
         "email": "seed.presupuesto4@exoma.test", "nombre": "Benjamin", "apellido": "Luna",
         "dni": "62200104", "fecha_nacimiento": date.today() - timedelta(days=60),
         "patologia": "Enfermedad de Pompe", "patologia_desc": "Glucogenosis tipo II por deficit de GAA.",
-        "genes": 5, "obra_social": False, "es_pompe_urgente": True, "dias_desde_alta": 1,
+        "genes": 5, "es_pompe_urgente": True, "dias_desde_alta": 1,
     },
     {   # Sin genes: el boton "Emitir presupuesto" debe quedar deshabilitado
         "email": "seed.presupuesto5@exoma.test", "nombre": "Sofia", "apellido": "Medina",
         "dni": "62200105", "fecha_nacimiento": date(1979, 1, 30),
         "patologia": "Enfermedad de Gaucher", "patologia_desc": "Patologia lisosomal por deficit de glucocerebrosidasa.",
-        "genes": 0, "obra_social": False, "es_pompe_urgente": False, "dias_desde_alta": 4,
+        "genes": 0, "es_pompe_urgente": False, "dias_desde_alta": 4,
     },
 ]
 
@@ -99,15 +97,6 @@ def _asegurar_genes() -> list[Gen]:
             db.session.flush()
         genes.append(gen)
     return genes
-
-
-def _asegurar_obra_social() -> ObraSocial:
-    obra_social = db.session.scalar(select(ObraSocial).where(ObraSocial.nombre == "OSDE"))
-    if obra_social is None:
-        obra_social = ObraSocial(nombre="OSDE", rnos="115404", porcentaje_cobertura=Decimal("80.00"))
-        db.session.add(obra_social)
-        db.session.flush()
-    return obra_social
 
 
 def _asegurar_usuario(email: str, rol: Rol, nombre: str, apellido: str, telefono: str) -> Usuario:
@@ -188,7 +177,6 @@ def cargar_estudios_presupuesto() -> list[dict]:
             db.session.flush()
 
         genes = _asegurar_genes()
-        obra_social = _asegurar_obra_social()
 
         for idx, caso in enumerate(CASOS_PRESUPUESTO, start=1):
             patologia = _asegurar_patologia(caso["patologia"], caso["patologia_desc"])
@@ -220,7 +208,6 @@ def cargar_estudios_presupuesto() -> list[dict]:
                 medico_id=medico.id,
                 patologia_sospechada_id=patologia.id,
                 estado=EstadoEstudio.CREADO,
-                obra_social_id=obra_social.id if caso["obra_social"] else None,
                 es_pompe_urgente=caso["es_pompe_urgente"],
                 ausencias=0,
                 created_at=ahora - timedelta(days=caso["dias_desde_alta"]),
@@ -238,7 +225,6 @@ def cargar_estudios_presupuesto() -> list[dict]:
                     "email": u_pac.email,
                     "dni": paciente.dni,
                     "genes": caso["genes"],
-                    "obra_social": obra_social.nombre if caso["obra_social"] else "Particular",
                     "es_pompe_urgente": caso["es_pompe_urgente"],
                 }
             )
@@ -255,6 +241,6 @@ if __name__ == "__main__":
     for f in filas:
         urg = " [POMPE URGENTE]" if f["es_pompe_urgente"] else ""
         print(
-            f" - Estudio #{f['estudio_id']} | {f['genes']} genes | {f['obra_social']}{urg} | "
+            f" - Estudio #{f['estudio_id']} | {f['genes']} genes{urg} | "
             f"{f['paciente']} ({f['email']}, DNI {f['dni']})"
         )
