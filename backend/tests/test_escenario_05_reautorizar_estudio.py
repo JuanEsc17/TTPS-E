@@ -476,7 +476,8 @@ def test_tc15_demanda_id_no_coincide_422(app, client, datos, mocks):
     mocks["obra_social"].simular_autorizacion.assert_not_called()
 
 
-def test_tc17_reautorizacion_con_cupon(app, client, session, datos, mocks):
+def test_tc17_reautorizacion_ignora_cupon(app, client, session, datos, mocks):
+    """v2.1: el cupon lo aplica el Paciente al pagar el saldo (Esc. 06), no el Administrativo."""
     mocks["api"]["estado"] = "demanda_en_curso"
 
     resp = client.post(_url_autorizacion(datos["en_reautorizacion"].id),
@@ -485,12 +486,12 @@ def test_tc17_reautorizacion_con_cupon(app, client, session, datos, mocks):
 
     assert resp.status_code == 200
     pago = resp.get_json()["data"]["pago"]
-    # cobertura 400; cupon 20% = 100 -> min(500 - 400, 100) = 100
     assert pago["cobertura_obra_social_usd"] == "400.00"
-    assert pago["descuento_cupon_usd"] == "100.00"
-    assert pago["monto_usd"] == "400.00"
+    assert pago["descuento_cupon_usd"] == "0.00"
+    assert pago["saldo_pendiente_usd"] == "100.00"
     session.expire_all()
-    assert session.get(Cupon, datos["cupon"].id).usado is True
+    assert session.get(Cupon, datos["cupon"].id).usado is False
+    mocks["cupones"].canjear_cupon.assert_not_called()
 
 
 def test_tc18_porcentaje_fijado_ante_demanda(app, client, datos, mocks):

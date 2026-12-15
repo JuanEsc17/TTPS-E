@@ -48,7 +48,6 @@ export function registrarAutorizacionRequest({
     estudioId,
     resultado,
     motivoRechazo,
-    codigoCupon,
     demandaId = null,
     porcentajeCobertura = null,
 }) {
@@ -60,7 +59,6 @@ export function registrarAutorizacionRequest({
         body: {
             resultado,
             motivo_rechazo: esAutorizada ? null : textoONull(motivoRechazo),
-            codigo_cupon: esAutorizada ? textoONull(codigoCupon) : null,
             demanda_id: esReautorizacion ? demandaId : null,
             porcentaje_cobertura: esAutorizada && esReautorizacion ? textoONull(porcentajeCobertura) : null,
         },

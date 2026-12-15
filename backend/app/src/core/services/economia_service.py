@@ -200,9 +200,7 @@ class EconomiaService:
         return obra_social.porcentaje_cobertura, (str(solicitud_id) if solicitud_id else None)
 
     @classmethod
-    def _notificar_paciente_por_mail(
-        cls, estudio: Estudio, presupuesto: Presupuesto, por_obra_social: bool
-    ) -> None:
+    def _notificar_paciente_por_mail(cls, estudio: Estudio, presupuesto: Presupuesto) -> None:
         """Envio obligatorio: si falla se aborta toda la emision (TC-08)."""
         cliente = cls._resolver_cliente("EMAIL_CLIENT", EmailClient)
         u_pac = estudio.paciente.usuario
@@ -210,9 +208,8 @@ class EconomiaService:
             return
 
         siguiente_paso = (
-            "Su obra social debe autorizar el estudio. Le avisaremos cuando responda."
-            if por_obra_social
-            else "Puede abonarlo desde el portal en un solo pago o en cuotas con MercadoPago."
+            "Puede abonarlo desde el portal en un solo pago o en cuotas con MercadoPago, "
+            "o elegir su obra social para que la autorice."
         )
         cuerpo = formatear_correo(
             titulo="Presupuesto disponible",
@@ -231,7 +228,9 @@ class EconomiaService:
                 mensaje=cuerpo,
                 destinatarios=[u_pac.email],
                 referencia=f"PRESUPUESTO-{presupuesto.id}",
-                idempotency_key=f"presupuesto-{presupuesto.id}",
+                # Sufijo aleatorio: los ids se repiten al resetear la BD y la API de mail rechaza
+                # (409) una clave ya usada con otro contenido.
+                idempotency_key=f"presupuesto-{presupuesto.id}-{uuid4().hex[:12]}",
             )
         except (ClienteError, OSError) as exc:
             logger.error("[economia_service] mail de presupuesto fallido estudio_id=%s: %s",
@@ -251,7 +250,6 @@ class EconomiaService:
         for estudio, cantidad_genes in EconomiaRepo.listar_estudios_pendientes_presupuesto(dni=dni):
             u_pac = estudio.paciente.usuario
             u_med = estudio.medico.usuario if estudio.medico else None
-            obra_social = estudio.obra_social
             genes_adicionales = max(0, cantidad_genes - GENES_INCLUIDOS)
             resultado.append(
                 {
@@ -272,22 +270,11 @@ class EconomiaService:
                     "monto_estimado_usd": (
                         _usd(calcular_precio(cantidad_genes)) if cantidad_genes > 0 else None
                     ),
-                    "obra_social": (
-                        {
-                            "id": obra_social.id,
-                            "nombre": obra_social.nombre,
-                            "porcentaje_cobertura": _usd(obra_social.porcentaje_cobertura),
-                        }
-                        if obra_social
-                        else None
-                    ),
                 }
             )
         return resultado
     @classmethod
-    def emitir_presupuesto(
-        cls, *, estudio_id: int, usuario_actual_id: int, obra_social_id: int | None = None
-    ) -> dict[str, Any]:
+    def emitir_presupuesto(cls, *, estudio_id: int, usuario_actual_id: int) -> dict[str, Any]:
         # ---------- STEP 1: validaciones ----------
         estudio = EconomiaRepo.obtener_estudio_para_presupuesto(estudio_id)
         if estudio is None:
@@ -310,15 +297,6 @@ class EconomiaService:
                 f"El estudio #{estudio.id} no tiene genes asociados.", codigo="ESTUDIO_SIN_GENES"
             )
 
-        if obra_social_id is not None:
-            obra_social = EconomiaRepo.obtener_obra_social(obra_social_id)
-            if obra_social is None:
-                raise ErrorNoEncontrado(
-                    f"La obra social #{obra_social_id} no existe.", codigo="OBRA_SOCIAL_NO_ENCONTRADA"
-                )
-        else:
-            obra_social = estudio.obra_social
-
         logger.info(
             "[economia_service] STEP 1 iniciado estudio_id=%s administrativo_id=%s cantidad_genes=%s",
             estudio.id, usuario_actual_id, cantidad_genes,
@@ -328,48 +306,21 @@ class EconomiaService:
         monto_total_usd = calcular_precio(cantidad_genes)
         genes_adicionales = max(0, cantidad_genes - GENES_INCLUIDOS)
         costo_adicional_usd = PRECIO_GEN_ADICIONAL_USD * genes_adicionales
+        logger.info(
+            "[economia_service] STEP 2 monto_total_usd=%s cantidad_genes=%s",
+            monto_total_usd, cantidad_genes,
+        )
 
         try:
-            if obra_social is not None and estudio.obra_social_id != obra_social.id:
-                estudio.obra_social_id = obra_social.id
-
-            porcentaje_cobertura: Decimal | None = None
-            solicitud_externa_id: str | None = None
-            if obra_social is not None:
-                porcentaje_cobertura, solicitud_externa_id = cls._consultar_obra_social(obra_social, estudio)
-
-            logger.info(
-                "[economia_service] STEP 2 monto_total_usd=%s cantidad_genes=%s obra_social_id=%s",
-                monto_total_usd, cantidad_genes, obra_social.id if obra_social else None,
-            )
-
             # ---------- STEP 3: persistencia ----------
+            # La obra social no se decide aca: el estudio queda en Creado y el Paciente
+            # la elige despues (Esc 04, subflujo A) o paga de forma particular (Esc 06).
             presupuesto = EconomiaRepo.crear_presupuesto(
                 estudio_id=estudio.id,
                 emitido_por_id=usuario_actual_id,
                 cantidad_genes=cantidad_genes,
                 monto_total_usd=monto_total_usd,
             )
-
-            if obra_social is not None:
-                estado_anterior = estudio.estado
-                estudio.estado = EstadoEstudio.PENDIENTE_AUTORIZACION
-                auditoria_service.registrar_modificacion(
-                    entidad_tipo=EntidadAuditable.ESTUDIO,
-                    entidad_id=estudio.id,
-                    accion=TipoAccionAuditoria.CAMBIO_ESTADO,
-                    usuario_id=usuario_actual_id,
-                    motivo="Emision de presupuesto con obra social",
-                    cambios={
-                        "estado": {
-                            "anterior": estado_anterior.value,
-                            "nuevo": EstadoEstudio.PENDIENTE_AUTORIZACION.value,
-                        }
-                    },
-                )
-                EconomiaRepo.crear_autorizacion(
-                    estudio_id=estudio.id, solicitud_externa_id=solicitud_externa_id
-                )
 
             EconomiaRepo.crear_aviso(
                 usuario_id=estudio.paciente.usuario_id,
@@ -379,7 +330,7 @@ class EconomiaService:
                 ),
             )
 
-            cls._notificar_paciente_por_mail(estudio, presupuesto, por_obra_social=obra_social is not None)
+            cls._notificar_paciente_por_mail(estudio, presupuesto)
 
             EconomiaRepo.guardar_cambios()
         except ErrorDominio:
@@ -410,9 +361,6 @@ class EconomiaService:
             "costo_adicional_usd": _usd(costo_adicional_usd),
             "monto_total_usd": _usd(monto_total_usd),
             "estado_estudio": estudio.estado.value,
-            "porcentaje_cobertura_obra_social": (
-                _usd(porcentaje_cobertura) if porcentaje_cobertura is not None else None
-            ),
         }
 
     # ================================================================== Escenario 06 / 38
@@ -782,7 +730,7 @@ class EconomiaService:
                 mensaje=cuerpo,
                 destinatarios=[u_pac.email],
                 referencia=f"PAGO-{pago.id}",
-                idempotency_key=f"pago-confirmado-{pago.id}",
+                idempotency_key=f"pago-confirmado-{pago.id}-{uuid4().hex[:12]}",
             )
             return True
         except (ClienteError, OSError) as exc:

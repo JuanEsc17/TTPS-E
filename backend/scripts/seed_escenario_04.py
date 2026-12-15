@@ -6,9 +6,8 @@ Deja un estudio por cada camino de la spec:
   1-4. Pendiente de autorizacion (bandeja del Administrativo; el 3 es Pompe urgente).
   5.   Creado con presupuesto y sin obra social (el Paciente elige obra social, Subflujo A).
   6.   Ya Autorizado con su Pago de obra social (re-POST -> 409 ESTADO_ESTUDIO_INVALIDO).
-Cupones solo locales para la rama de error del cupon (422 CUPON_NO_VIGENTE): el sistema los
-rechaza antes de consultar la API de cupones. El camino feliz con cupon requiere la API real
-(ver seed_cupones.py / seed_pagos.py).
+El cupon ya no se carga al autorizar (spec v1.5): lo aplica el Paciente al pagar el saldo
+en el Escenario 6 (ver seed_cupones.py / seed_pagos.py).
 """
 from __future__ import annotations
 
@@ -103,7 +102,7 @@ CASOS: list[dict] = [
         "fecha_nacimiento": date(1981, 12, 9), "patologia": "Enfermedad de Fabry",
         "estado": EstadoEstudio.PENDIENTE_AUTORIZACION, "obra_social": "OSDE", "genes": 5,
         "es_pompe_urgente": False, "solicitud": None,
-        "prueba": "TC-03 error: autorizar con SEEDOSUSADO o SEEDOSAJENO -> 422 CUPON_NO_VIGENTE",
+        "prueba": "TC-03: autorizar -> sin campo de cupon; el paciente lo aplica al pagar el saldo (Esc. 06)",
     },
     {
         "email": "seed.os5@exoma.test", "nombre": "Ramiro", "apellido": "Quiroga", "dni": "62200405",
@@ -121,6 +120,7 @@ CASOS: list[dict] = [
     },
 ]
 
+# Codigos de cupones que sembraban versiones anteriores (v1.4): se borran para no dejar basura.
 CUPON_USADO = "SEEDOSUSADO"
 CUPON_AJENO = "SEEDOSAJENO"
 
@@ -262,15 +262,10 @@ def cargar_escenario_04() -> dict:
         _asegurar_dispositivos(u_med, hashes, ahora)
         medico = _asegurar_medico(u_med, "MN-56004")
 
-        u_gerente = _asegurar_usuario("gerente@lab.com", Rol.GERENTE_MEDICO, "Gerente", "Medico", "2215100004")
-        _asegurar_dispositivos(u_gerente, hashes, ahora)
-        gerente = _asegurar_medico(u_gerente, "MN-20002")
-
         genes = _asegurar_genes()
         obras_sociales = _asegurar_obras_sociales()
         _borrar_cupones_semilla()
 
-        pacientes: dict[str, Paciente] = {}
         for idx, caso in enumerate(CASOS, start=1):
             patologia = _asegurar_patologia(caso["patologia"], PATOLOGIAS[caso["patologia"]])
             u_pac = _asegurar_usuario(
@@ -292,7 +287,6 @@ def cargar_escenario_04() -> dict:
                 )
                 db.session.add(paciente)
                 db.session.flush()
-            pacientes[caso["email"]] = paciente
 
             db.session.execute(delete(Aviso).where(Aviso.usuario_id == u_pac.id))
             _borrar_estudios_previos(paciente)
@@ -371,22 +365,6 @@ def cargar_escenario_04() -> dict:
                 "prueba": caso["prueba"],
             })
 
-        # Cupones solo locales para la rama de error de TC-03 (estudio del caso 4)
-        paciente_caso4 = pacientes["seed.os4@exoma.test"]
-        paciente_otro = pacientes["seed.os1@exoma.test"]
-        db.session.add_all([
-            Cupon(
-                codigo=CUPON_USADO, descuento_porcentaje=Decimal("20.00"), gerente_id=gerente.id,
-                medico_id=medico.id, paciente_id=paciente_caso4.id, usado=True,
-                usado_en=ahora - timedelta(days=3), vigente_hasta=ahora + timedelta(days=30),
-            ),
-            Cupon(
-                codigo=CUPON_AJENO, descuento_porcentaje=Decimal("20.00"), gerente_id=gerente.id,
-                medico_id=medico.id, paciente_id=paciente_otro.id, usado=False,
-                vigente_hasta=ahora + timedelta(days=30),
-            ),
-        ])
-
         db.session.commit()
 
     return {"casos": casos_resumen}
@@ -403,6 +381,5 @@ if __name__ == "__main__":
             f" - Estudio #{f['estudio_id']} | {f['estado']} | {f['obra_social']} | USD {f['monto']}{cobertura} | "
             f"{f['email']} (DNI {f['dni']})\n     -> {f['prueba']}"
         )
-    print(f"\nCupones locales: {CUPON_USADO} (usado) y {CUPON_AJENO} (de otro paciente) -> usar sobre seed.os4")
     print("TC-06 (403): POST /api/v1/estudios/<id>/autorizaciones logueado como cualquier seed.os*@exoma.test")
     print("Requiere OBRA_SOCIAL_API_KEY en el .env. Para seed.os5: buscar por ejemplo 'osde'.")

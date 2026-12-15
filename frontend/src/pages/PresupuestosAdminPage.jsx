@@ -258,10 +258,8 @@ export default function PresupuestosAdminPage({ sesion }) {
                         Estado: <strong>{resultadoExito.estado_estudio}</strong>
                     </p>
                     <p className="mt-1 text-[11px] text-emerald-800">
-                        {resultadoExito.porcentaje_cobertura_obra_social
-                            ? `Se solicitó la autorización a la obra social (cobertura ${resultadoExito.porcentaje_cobertura_obra_social}%).`
-                            : "Pago particular: el paciente ya puede abonarlo en un pago o en cuotas."}{" "}
-                        Se avisó al paciente por la app y por correo.
+                        El paciente ya puede pagarlo (en un pago o en cuotas) o elegir su obra social.
+                        Se le avisó por la app y por correo.
                     </p>
                 </div>
             )}
@@ -309,16 +307,11 @@ export default function PresupuestosAdminPage({ sesion }) {
                                                 <span className="text-sm font-semibold text-slate-900">
                                                     Estudio #{est.estudio_id}
                                                 </span>
-                                                <div className="flex items-center gap-1.5">
-                                                    {est.es_pompe_urgente && (
-                                                        <span className="rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-red-700">
-                                                            Pompe urgente
-                                                        </span>
-                                                    )}
-                                                    <span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
-                                                        {est.obra_social ? est.obra_social.nombre : "Particular"}
+                                                {est.es_pompe_urgente && (
+                                                    <span className="rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-red-700">
+                                                        Pompe urgente
                                                     </span>
-                                                </div>
+                                                )}
                                             </div>
                                             <p className="mt-1.5 text-xs font-medium text-slate-800">
                                                 {est.paciente_nombre} · DNI {est.paciente_dni || "-"}
@@ -373,14 +366,6 @@ export default function PresupuestosAdminPage({ sesion }) {
                                         {estudioActivo.medico_nombre || "-"}
                                     </dd>
                                 </div>
-                                <div>
-                                    <dt className="text-[11px] font-medium text-slate-500">Financiación</dt>
-                                    <dd className="mt-0.5 font-semibold text-slate-900">
-                                        {estudioActivo.obra_social
-                                            ? `${estudioActivo.obra_social.nombre} (cobertura ${estudioActivo.obra_social.porcentaje_cobertura}%)`
-                                            : "Particular"}
-                                    </dd>
-                                </div>
                             </dl>
 
                             {sinGenes ? (
@@ -421,18 +406,9 @@ export default function PresupuestosAdminPage({ sesion }) {
                             )}
 
                             <div className="rounded-xl border border-cyan-200/80 bg-cyan-50/60 px-4 py-3 text-[11px] text-[#0B4F8A]">
-                                {estudioActivo.obra_social ? (
-                                    <>
-                                        Al emitirlo, el estudio pasa a <strong>Pendiente de autorización</strong> y se
-                                        solicita la autorización a <strong>{estudioActivo.obra_social.nombre}</strong>.
-                                    </>
-                                ) : (
-                                    <>
-                                        Al emitirlo, el estudio queda en <strong>Creado</strong> a la espera del pago
-                                        particular del paciente (en un pago o en cuotas).
-                                    </>
-                                )}{" "}
-                                El paciente recibe un aviso en la app y un correo.
+                                Al emitirlo, el estudio queda en <strong>Creado</strong>: el paciente puede pagarlo
+                                (en un pago o en cuotas) o elegir su obra social para que lo autorice. Recibe un
+                                aviso en la app y un correo.
                             </div>
 
                             <div className="border-t border-slate-100 pt-3">

@@ -11,12 +11,11 @@ import time
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
+from uuid import uuid4
 
 from sqlalchemy.exc import SQLAlchemyError
 from src.clients import ClienteError, EmailClient, ObraSocialClient
-from src.clients.cupones_client import CuponesClient
-from src.clients.exceptions import ClienteValidacionError
-from src.core.models.economia import Autorizacion, Cupon, Demanda, Pago
+from src.core.models.economia import Autorizacion, Demanda, Pago
 from src.core.models.enums import (
     CanalAviso,
     EntidadAuditable,
@@ -39,9 +38,7 @@ from src.core.services import (
 )
 from src.core.services.economia_service import (
     CENTAVO,
-    REINTENTOS_API_CUPONES,
     EconomiaService,
-    _cupones_caida,
     _usd,
 )
 from src.core.services.excepciones import (
@@ -55,8 +52,6 @@ from src.core.services.excepciones import (
 from src.core.services.formato_correo import asunto_correo, formatear_correo
 
 logger = logging.getLogger(__name__)
-
-BACKOFF_CUPONES_SEGUNDOS = (1.0, 2.0)
 
 MENSAJE_OS_AUTORIZADO = (
     "Su estudio #{id} fue autorizado por la obra social. "
@@ -86,14 +81,6 @@ MENSAJE_REAUTORIZADO_CON_SALDO = (
 MENSAJE_REAUTORIZACION_RECHAZADA = (
     "La obra social rechazó nuevamente su estudio #{id}. Puede presentar otra demanda en PDF."
 )
-
-
-def _error_cupon_no_vigente() -> ErrorDatosInvalidos:
-    """Codigo propio del Esc. 04 (la spec pide CUPON_NO_VIGENTE, no el del 06)."""
-    return ErrorDatosInvalidos(
-        "El cupón no existe, pertenece a otro paciente o no está vigente.",
-        codigo="CUPON_NO_VIGENTE",
-    )
 
 
 def _ultima_autorizacion_pendiente(estudio: Estudio) -> Autorizacion | None:
@@ -155,48 +142,15 @@ class AutorizacionService:
     # ------------------------------------------------------------------ Handoff 1: resolucion
     @staticmethod
     def _calcular_importes_obra_social(
-        estudio: Estudio, codigo_cupon: str | None, porcentaje: Decimal | None = None
-    ) -> tuple[Decimal, Decimal, Decimal, Decimal, Cupon | None]:
-        """STEP 2B: cobertura OS + cupon acumulable. Devuelve (cobertura, descuento, monto, saldo, cupon)."""
+        estudio: Estudio, porcentaje: Decimal | None = None
+    ) -> tuple[Decimal, Decimal, Decimal]:
+        """STEP 2B: cobertura OS. Devuelve (cobertura, monto, saldo_pendiente)."""
         total = estudio.presupuesto.monto_total_usd
         porcentaje = porcentaje if porcentaje is not None else estudio.obra_social.porcentaje_cobertura
         cobertura = (total * porcentaje / Decimal(100)).quantize(CENTAVO, rounding=ROUND_HALF_UP)
-
-        cupon: Cupon | None = None
-        descuento = Decimal("0.00")
-        if codigo_cupon:
-            try:
-                cupon = EconomiaService._validar_cupon(codigo_cupon, estudio)
-            except ErrorDatosInvalidos as exc:
-                raise _error_cupon_no_vigente() from exc
-            descuento_bruto = (total * cupon.descuento_porcentaje / Decimal(100)).quantize(
-                CENTAVO, rounding=ROUND_HALF_UP)
-            descuento = min(total - cobertura, descuento_bruto)
-
-        saldo_pendiente = max(Decimal("0.00"), total - cobertura - descuento)
-        monto = saldo_pendiente if saldo_pendiente > 0 else total - descuento
-        return cobertura, descuento, monto, saldo_pendiente, cupon
-
-    @staticmethod
-    def _consumir_cupon_obra_social(cupon: Cupon, estudio: Estudio) -> None:
-        """STEP 3: marca el cupon usado y lo vence en la API (2 reintentos, backoff 1s/2s)."""
-        cupon.usado = True
-        cupon.usado_en = datetime.now()
-        cliente = EconomiaService._resolver_cliente("CUPONES_CLIENT", CuponesClient)
-        if cliente is None:
-            return
-        for intento in range(REINTENTOS_API_CUPONES + 1):
-            try:
-                cliente.canjear_cupon(paciente_id=str(estudio.paciente_id), codigo=cupon.codigo)
-                return
-            except ClienteValidacionError as exc:
-                raise _error_cupon_no_vigente() from exc
-            except (ClienteError, OSError) as exc:
-                logger.warning("[autorizacion_service] STEP 3 canje cupon fallo intento=%s: %s",
-                               intento + 1, type(exc).__name__)
-                if intento < REINTENTOS_API_CUPONES:
-                    time.sleep(BACKOFF_CUPONES_SEGUNDOS[intento])
-        raise _cupones_caida()
+        saldo_pendiente = max(Decimal("0.00"), total - cobertura)
+        monto = saldo_pendiente if saldo_pendiente > 0 else total
+        return cobertura, monto, saldo_pendiente
 
     @staticmethod
     def _enviar_mail_autorizacion(
@@ -237,7 +191,9 @@ class AutorizacionService:
                 mensaje=cuerpo,
                 destinatarios=[u_pac.email],
                 referencia=f"AUTORIZACION-{estudio.id}",
-                idempotency_key=f"autorizacion-{autorizacion.id}",
+                # Sufijo aleatorio: los ids se repiten al resetear la BD y la API de mail rechaza
+                # (409) una clave ya usada con otro contenido.
+                idempotency_key=f"autorizacion-{autorizacion.id}-{uuid4().hex[:12]}",
             )
             return True
         except (ClienteError, OSError) as exc:
@@ -253,13 +209,12 @@ class AutorizacionService:
         usuario_actual_id: int,
         resultado: ResultadoAutorizacion,
         motivo_rechazo: str | None = None,
-        codigo_cupon: str | None = None,
         demanda_id: int | None = None,
         porcentaje_cobertura: Decimal | None = None,
     ) -> dict[str, Any]:
-        """Escenario 04: el Administrativo carga la decision de la obra social."""
+        """Escenario 04: el Administrativo carga la decision de la obra social.
+        El cupon no se aplica aca: lo aplica el Paciente al pagar el saldo (Esc. 06)."""
         autorizada = resultado == ResultadoAutorizacion.AUTORIZADA
-        cupon_canjeado_id: int | None = None
         try:
             estudio = EconomiaRepo.obtener_estudio_para_presupuesto(estudio_id)
             if estudio is None:
@@ -311,15 +266,12 @@ class AutorizacionService:
                         estudio.id, autorizacion.solicitud_externa_id, porcentaje_api)
 
             # ---------- STEP 2: importes (solo si fue autorizada) ----------
-            cupon: Cupon | None = None
-            cobertura = descuento = monto = saldo_pendiente = Decimal("0.00")
+            cobertura = monto = saldo_pendiente = Decimal("0.00")
             if autorizada:
-                cobertura, descuento, monto, saldo_pendiente, cupon = cls._calcular_importes_obra_social(
-                    estudio, codigo_cupon, porcentaje_api)
+                cobertura, monto, saldo_pendiente = cls._calcular_importes_obra_social(estudio, porcentaje_api)
                 logger.info(
-                    "[autorizacion_service] STEP 2 estudio_id=%s cobertura_usd=%s "
-                    "descuento_cupon_usd=%s saldo_pendiente_usd=%s",
-                    estudio.id, cobertura, descuento, saldo_pendiente,
+                    "[autorizacion_service] STEP 2 estudio_id=%s cobertura_usd=%s saldo_pendiente_usd=%s",
+                    estudio.id, cobertura, saldo_pendiente,
                 )
 
             # ---------- STEP 3: autorizacion + estado + auditoria + pago ----------
@@ -362,14 +314,11 @@ class AutorizacionService:
                     estado=EstadoPago.PENDIENTE if tiene_saldo else EstadoPago.PAGADO,
                     cantidad_cuotas=1,
                     monto_usd=monto,
-                    cupon_id=cupon.id if cupon else None,
-                    descuento_cupon_usd=descuento,
+                    cupon_id=None,  # el cupon lo aplica el Paciente al pagar (Esc. 06)
+                    descuento_cupon_usd=Decimal("0.00"),
                     cobertura_obra_social_usd=cobertura,
                     anulado=False,
                 )
-                if cupon is not None:
-                    cls._consumir_cupon_obra_social(cupon, estudio)
-                    cupon_canjeado_id = cupon.id
 
             # ---------- STEP 4: avisos (APP + MAIL) ----------
 
@@ -392,11 +341,7 @@ class AutorizacionService:
         except ErrorDominio:
             EconomiaRepo.deshacer_cambios()
             raise
-        
         except SQLAlchemyError as exc:
-            if cupon_canjeado_id is not None:
-                logger.critical("[autorizacion_service] VOUCHER_DESYNC_ALERT estudio_id=%s cupon_id=%s "
-                                "canjeado en la API pero el commit fallo", estudio_id, cupon_canjeado_id)
             EconomiaRepo.deshacer_cambios()
             logger.error("[autorizacion_service] ABORT_CLEANUP db_error estudio_id=%s: %s",
                          estudio_id, type(exc).__name__)

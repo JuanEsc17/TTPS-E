@@ -1,6 +1,6 @@
 """Tests del Escenario 3: Emitir un presupuesto.
 
-Spec: docs/specs/escenario-03-emitir-un-presupuesto.md (v1.1)
+Spec: docs/specs/escenario-03-emitir-un-presupuesto.md (v1.4)
 Endpoint: POST /api/v1/estudios/{estudio_id}/presupuesto
 """
 from __future__ import annotations
@@ -31,9 +31,7 @@ from src.core.models import (
     Patologia,
     Presupuesto,
     RegistroModificacion,
-    ResultadoAutorizacion,
     Rol,
-    TipoAccionAuditoria,
     Usuario,
 )
 from src.core.models.reglas import calcular_precio
@@ -264,10 +262,11 @@ def test_tc03_mas_de_5_genes(app, client, session, datos_presupuesto):
     assert presupuesto.monto_total_usd == Decimal("590.00")
 
 
-def test_tc04_obra_social_pasa_a_pendiente_autorizacion(
+def test_tc04_estudio_con_obra_social_queda_en_creado(
     app, client, session, datos_presupuesto, mocks_clientes
 ):
-    """TC-04: estudio con obra social y 6 genes -> 530 USD, Pendiente de autorizacion."""
+    """TC-04: aunque el estudio tenga obra social, el presupuesto (6 genes -> 530 USD) lo deja
+    en Creado y no toca la API de obras sociales: la obra social la elige el Paciente (Esc 04)."""
     est = datos_presupuesto["est_os_6_genes"]
     u_admin = datos_presupuesto["u_admin"]
 
@@ -279,34 +278,23 @@ def test_tc04_obra_social_pasa_a_pendiente_autorizacion(
     assert data["genes_adicionales"] == 1
     assert data["costo_adicional_usd"] == "30.00"
     assert data["monto_total_usd"] == "530.00"
-    assert data["estado_estudio"] == EstadoEstudio.PENDIENTE_AUTORIZACION.value
-    assert data["porcentaje_cobertura_obra_social"] == "80.00"
+    assert data["estado_estudio"] == EstadoEstudio.CREADO.value
+    assert "porcentaje_cobertura_obra_social" not in data
 
     session.refresh(est)
-    assert est.estado == EstadoEstudio.PENDIENTE_AUTORIZACION
-
-    autorizacion = session.scalar(select(Autorizacion).where(Autorizacion.estudio_id == est.id))
-    assert autorizacion is not None
-    assert autorizacion.resultado == ResultadoAutorizacion.PENDIENTE
-    assert autorizacion.solicitud_externa_id == "sol-981"
-    mocks_clientes["obra_social"].crear_solicitud.assert_called_once()
-
-    # Auditoria del cambio de estado en registro_modificaciones
-    reg = session.scalar(
-        select(RegistroModificacion).where(
-            RegistroModificacion.entidad_tipo == EntidadAuditable.ESTUDIO,
-            RegistroModificacion.entidad_id == est.id,
-        )
-    )
-    assert reg is not None
-    assert reg.accion == TipoAccionAuditoria.CAMBIO_ESTADO
-    assert reg.usuario_id == u_admin.id
-    assert reg.cambios["estado"]["anterior"] == EstadoEstudio.CREADO.value
-    assert reg.cambios["estado"]["nuevo"] == EstadoEstudio.PENDIENTE_AUTORIZACION.value
+    assert est.estado == EstadoEstudio.CREADO
+    assert _contar(session, Autorizacion, Autorizacion.estudio_id == est.id) == 0
+    assert _contar(
+        session, RegistroModificacion,
+        RegistroModificacion.entidad_tipo == EntidadAuditable.ESTUDIO,
+        RegistroModificacion.entidad_id == est.id,
+    ) == 0
+    mocks_clientes["obra_social"].listar_obras_sociales.assert_not_called()
+    mocks_clientes["obra_social"].crear_solicitud.assert_not_called()
 
 
-def test_obra_social_informada_en_payload(app, client, session, datos_presupuesto):
-    """Supuesto A2: el obra_social_id del body hace que el estudio se tramite por obra social."""
+def test_tc07_obra_social_en_el_body_se_ignora(app, client, session, datos_presupuesto):
+    """TC-07: un obra_social_id en el body se ignora; el estudio sigue en Creado y sin obra social."""
     est = datos_presupuesto["est_4_genes"]
     obra_social = datos_presupuesto["obra_social"]
 
@@ -317,40 +305,11 @@ def test_obra_social_informada_en_payload(app, client, session, datos_presupuest
     )
 
     assert resp.status_code == 201
-    assert resp.get_json()["data"]["estado_estudio"] == EstadoEstudio.PENDIENTE_AUTORIZACION.value
+    assert resp.get_json()["data"]["estado_estudio"] == EstadoEstudio.CREADO.value
     session.refresh(est)
-    assert est.obra_social_id == obra_social.id
-    assert est.estado == EstadoEstudio.PENDIENTE_AUTORIZACION
-    assert _contar(session, Autorizacion, Autorizacion.estudio_id == est.id) == 1
-
-
-def test_tc07_api_obras_sociales_caida_usa_copia_local(
-    app, client, session, datos_presupuesto, mocks_clientes
-):
-    """TC-07 (STEP 2 fallback): si la API de obras sociales falla se usa la copia local y no se aborta."""
-    est = datos_presupuesto["est_os_6_genes"]
-    obra_social = datos_presupuesto["obra_social"]
-    obra_social.porcentaje_cobertura = Decimal("70.00")
-    session.commit()
-
-    error = ClienteServicioError("API de obras sociales caida", codigo_http=503)
-    mocks_clientes["obra_social"].listar_obras_sociales.side_effect = error
-    mocks_clientes["obra_social"].crear_solicitud.side_effect = error
-
-    resp = client.post(
-        _url(est.id), headers=_auth_header_para(app, datos_presupuesto["u_admin"]), json={}
-    )
-
-    assert resp.status_code == 201
-    data = resp.get_json()["data"]
-    assert data["monto_total_usd"] == "530.00"
-    assert data["porcentaje_cobertura_obra_social"] == "70.00"
-    assert data["estado_estudio"] == EstadoEstudio.PENDIENTE_AUTORIZACION.value
-
-    autorizacion = session.scalar(select(Autorizacion).where(Autorizacion.estudio_id == est.id))
-    assert autorizacion is not None
-    assert autorizacion.resultado == ResultadoAutorizacion.PENDIENTE
-    assert autorizacion.solicitud_externa_id is None
+    assert est.obra_social_id is None
+    assert est.estado == EstadoEstudio.CREADO
+    assert _contar(session, Autorizacion, Autorizacion.estudio_id == est.id) == 0
 
 
 # ---------------------------------------------------------------------------
@@ -426,7 +385,7 @@ def test_estudio_sin_genes(app, client, session, datos_presupuesto):
 
 
 def test_tc09_rollback_si_falla_la_base(app, client, session, datos_presupuesto, monkeypatch):
-    """TC-09 (ABORT_CLEANUP): si falla el commit no queda presupuesto, autorizacion, aviso ni cambio de estado."""
+    """TC-09 (ABORT_CLEANUP): si falla el commit no queda presupuesto, aviso ni cambio de estado."""
     est = datos_presupuesto["est_os_6_genes"]
     u_pac = datos_presupuesto["u_pac"]
 
@@ -500,11 +459,8 @@ def test_tc10_listar_pendientes(app, client, datos_presupuesto):
     assert item_8["genes_adicionales"] == 3
     assert item_8["costo_adicional_usd"] == "90.00"
     assert item_8["monto_estimado_usd"] == "590.00"
-    assert item_8["obra_social"] is None
-
-    item_os = items[datos_presupuesto["est_os_6_genes"].id]
-    assert item_os["obra_social"]["nombre"] == "OSDE"
-    assert item_os["obra_social"]["porcentaje_cobertura"] == "80.00"
+    # La bandeja no informa obra social: la elige el Paciente despues (Esc 04, subflujo A)
+    assert "obra_social" not in item_8
 
     assert items[datos_presupuesto["est_sin_genes"].id]["monto_estimado_usd"] is None
 

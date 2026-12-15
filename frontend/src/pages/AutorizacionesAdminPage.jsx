@@ -12,8 +12,6 @@ const MENSAJES_ERROR = {
     DATOS_AUTORIZACION_INVALIDOS:
         "Datos inválidos: falta presupuesto u obra social, el porcentaje está fuera de rango o la demanda no corresponde a la autorización pendiente.",
     DEMANDA_NO_ENCONTRADA: "El PDF de la demanda no está disponible.",
-    CUPON_NO_VIGENTE: "El cupón no existe, pertenece a otro paciente o no está vigente.",
-    CUPONES_API_UNAVAILABLE: "El servicio de cupones no responde. No se registró nada; podés reintentar.",
     DB_ERROR: "Hubo un problema temporal al guardar. No se registró nada; podés reintentar.",
     OBRAS_SOCIALES_API_UNAVAILABLE: "La obra social no responde. No se registró nada; podés reintentar.",
     RESULTADO_DISTINTO_EN_OBRA_SOCIAL:
@@ -59,7 +57,6 @@ function formularioInicial(estudio) {
         estudioId: estudio?.estudio_id ?? null,
         resultado: "autorizada",
         motivoRechazo: "",
-        codigoCupon: "",
         porcentajeCobertura: estudio?.obra_social?.porcentaje_cobertura ?? "",
     };
 }
@@ -147,7 +144,6 @@ export default function AutorizacionesAdminPage({ sesion }) {
 
     function cambiarCampo(campo, valor) {
         setForm({ ...formActual, [campo]: valor });
-        if (campo === "codigoCupon" && error?.code === "CUPON_NO_VIGENTE") setError(null);
     }
 
     function handleFiltrar(e) {
@@ -199,7 +195,6 @@ export default function AutorizacionesAdminPage({ sesion }) {
                 estudioId: estudioActivo.estudio_id,
                 resultado: formActual.resultado,
                 motivoRechazo: formActual.motivoRechazo,
-                codigoCupon: formActual.codigoCupon,
                 demandaId: estudioActivo.demanda_id ?? null,
                 porcentajeCobertura: formActual.porcentajeCobertura,
             });
@@ -227,8 +222,7 @@ export default function AutorizacionesAdminPage({ sesion }) {
 
     const esAutorizada = formActual.resultado === "autorizada";
     const faltaMotivo = !esAutorizada && formActual.motivoRechazo.trim().length < 3;
-    const errorCupon = error?.code === "CUPON_NO_VIGENTE" ? error.mensaje : "";
-    const errorGeneral = error && !errorCupon ? error : null;
+    const errorGeneral = error;
     const esReautorizacion = Boolean(estudioActivo?.demanda_id);
     const textoPorcentaje = String(formActual.porcentajeCobertura ?? "").trim();
     const porcentajeInvalido =
@@ -348,8 +342,7 @@ export default function AutorizacionesAdminPage({ sesion }) {
                     {resultadoExito.pago && (
                         <p className="mt-1 font-mono">
                             Pago #{resultadoExito.pago.pago_id} ({resultadoExito.pago.estado}) · Cobertura OS USD{" "}
-                            {resultadoExito.pago.cobertura_obra_social_usd} · Descuento cupón USD{" "}
-                            {resultadoExito.pago.descuento_cupon_usd} · Saldo paciente USD{" "}
+                            {resultadoExito.pago.cobertura_obra_social_usd} · Saldo paciente USD{" "}
                             {resultadoExito.pago.saldo_pendiente_usd ?? "0.00"}
                         </p>
                     )}
@@ -562,30 +555,6 @@ export default function AutorizacionesAdminPage({ sesion }) {
                                 </div>
                             )}
 
-                            {esAutorizada && (
-                                <div>
-                                    <label htmlFor="autorizacion-cupon" className="mb-1 block text-xs font-medium text-slate-700">
-                                        Cupón del paciente (opcional)
-                                    </label>
-                                    <input
-                                        id="autorizacion-cupon"
-                                        type="text"
-                                        autoComplete="off"
-                                        maxLength={80}
-                                        value={formActual.codigoCupon}
-                                        onChange={(e) => cambiarCampo("codigoCupon", e.target.value)}
-                                        placeholder="Se acumula con la cobertura de la obra social"
-                                        aria-invalid={errorCupon ? "true" : undefined}
-                                        aria-describedby={errorCupon ? "autorizacion-cupon-error" : undefined}
-                                        className={`${INPUT} ${errorCupon ? INPUT_ERROR : INPUT_OK}`}
-                                    />
-                                    {errorCupon && (
-                                        <p id="autorizacion-cupon-error" className="mt-1 text-[11px] font-medium text-red-600">
-                                            {errorCupon}
-                                        </p>
-                                    )}
-                                </div>
-                            )}
                             {esAutorizada && esReautorizacion && (
                                 <div>
                                     <label htmlFor="autorizacion-porcentaje" className="mb-1 block text-xs font-medium text-slate-700">
