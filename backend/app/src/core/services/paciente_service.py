@@ -6,7 +6,7 @@ from pathlib import Path
 
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from src.clients.email_client import EmailClient
-from src.clients.exceptions import ClienteError
+from src.clients.exceptions import ClienteError, ClienteTimeoutError
 from src.clients.familiograma_client import PARENTESCOS_POR_NOMBRE, FamiliogramaClient
 from src.clients.transcriptor_client import TranscriptorClient
 from src.core.models import (
@@ -525,6 +525,8 @@ _AUDIO_MIMES_PERMITIDOS = {
     "audio/mpeg",
     "audio/mp3",
     "audio/mp4",
+    "audio/m4a",
+    "audio/x-m4a",
     "audio/ogg",
 }
 
@@ -578,12 +580,19 @@ def transcribir_historia_clinica(
                 codigo="PACIENTE_NO_ENCONTRADO",
                 http_status=404,
             )
-        if paciente.medico_id != medico.id:
+        if not paciente_repo.medico_esta_autorizado_historia_clinica(paciente, medico.id):
             raise ErrorDominio(
                 "No tiene permiso para modificar la historia clinica de este paciente.",
                 codigo="PACIENTE_AJENO",
                 http_status=403,
             )
+
+    logger.info(
+        "[paciente_service] step=1_validar_audio medico_id=%s size_bytes=%s content_type=%s",
+        medico.id,
+        len(audio_bytes),
+        mime_base,
+    )
 
     cliente = transcriptor_client or TranscriptorClient()
     try:
@@ -592,6 +601,13 @@ def transcribir_historia_clinica(
             content_type=mime_base,
             filename=filename,
         )
+    except ClienteTimeoutError as exc:
+        raise ErrorDominio(
+            "El transcriptor de audio supero el tiempo limite. Intente nuevamente.",
+            codigo="TRANSCRIPTOR_TIMEOUT",
+            http_status=504,
+            reintentable=True,
+        ) from exc
     except ClienteError as exc:
         raise ErrorDominio(
             f"El transcriptor de audio no se encuentra disponible: {exc}",
@@ -599,6 +615,8 @@ def transcribir_historia_clinica(
             http_status=502,
             reintentable=True,
         ) from exc
+    finally:
+        audio_bytes = b""
 
     texto_limpio = " ".join(texto.split())
     if not texto_limpio:
@@ -608,6 +626,12 @@ def transcribir_historia_clinica(
             http_status=422,
             reintentable=True,
         )
+
+    logger.info(
+        "[paciente_service] step=2_transcripcion_ok medico_id=%s chars_transcritos=%s",
+        medico.id,
+        len(texto_limpio),
+    )
 
     guardado = False
     if paciente is not None:
@@ -647,7 +671,7 @@ def actualizar_historia_clinica_paciente(
             codigo="PACIENTE_NO_ENCONTRADO",
             http_status=404,
         )
-    if paciente.medico_id != medico.id:
+    if not paciente_repo.medico_esta_autorizado_historia_clinica(paciente, medico.id):
         raise ErrorDominio(
             "No tiene permiso para modificar la historia clinica de este paciente.",
             codigo="PACIENTE_AJENO",

@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
+    actualizarHistoriaClinicaRequest,
     obtenerFamiliogramaSvgRequest,
     obtenerHistoriaClinicaRequest,
 } from "../api/pacientes";
+import BotonGrabarHistoriaClinica from "../components/BotonGrabarHistoriaClinica";
 
 function formatearFechaNacimiento(iso) {
     if (!iso) return "—";
@@ -30,6 +32,12 @@ export default function HistoriaClinicaPacientePage({ sesion }) {
     const [svgFamiliograma, setSvgFamiliograma] = useState("");
     const [cargandoSvg, setCargandoSvg] = useState(false);
     const [errorSvg, setErrorSvg] = useState("");
+
+    const [editandoHistoria, setEditandoHistoria] = useState(false);
+    const [borradorHistoria, setBorradorHistoria] = useState("");
+    const [guardandoHistoria, setGuardandoHistoria] = useState(false);
+    const [errorHistoria, setErrorHistoria] = useState("");
+    const [mensajeHistoria, setMensajeHistoria] = useState("");
 
     useEffect(() => {
         if (!token || !esMedico || !pacienteId) return;
@@ -70,6 +78,51 @@ export default function HistoriaClinicaPacientePage({ sesion }) {
             setErrorSvg(err.message || "No se pudo cargar el familiograma.");
         } finally {
             setCargandoSvg(false);
+        }
+    }
+
+    function iniciarEdicionHistoria() {
+        setBorradorHistoria(datos?.historia_clinica || "");
+        setErrorHistoria("");
+        setMensajeHistoria("");
+        setEditandoHistoria(true);
+    }
+
+    function agregarTranscripcionHistoria(texto) {
+        setBorradorHistoria((prev) => (prev.trim() ? `${prev.trim()} ${texto}` : texto));
+    }
+
+    async function handleGuardarHistoria() {
+        const textoLimpio = borradorHistoria.trim();
+        if (!textoLimpio) {
+            setErrorHistoria("La historia clínica no puede quedar vacía.");
+            return;
+        }
+        setGuardandoHistoria(true);
+        setErrorHistoria("");
+        try {
+            const actualizado = await actualizarHistoriaClinicaRequest(
+                token,
+                pacienteId,
+                textoLimpio
+            );
+            setEstado((prev) =>
+                prev.datos
+                    ? {
+                          ...prev,
+                          datos: {
+                              ...prev.datos,
+                              historia_clinica: actualizado.historia_clinica,
+                          },
+                      }
+                    : prev
+            );
+            setEditandoHistoria(false);
+            setMensajeHistoria("Historia clínica actualizada correctamente.");
+        } catch (err) {
+            setErrorHistoria(err.message || "No se pudo actualizar la historia clínica.");
+        } finally {
+            setGuardandoHistoria(false);
         }
     }
 
@@ -199,12 +252,75 @@ export default function HistoriaClinicaPacientePage({ sesion }) {
                                 )}
 
                                 <div>
-                                    <h2 className="text-xs font-semibold uppercase tracking-wider text-[#0B4F8A]">
-                                        Resumen de historia clínica
-                                    </h2>
-                                    <div className="mt-2 rounded-xl border border-slate-200/80 bg-white/90 p-4 text-sm leading-relaxed whitespace-pre-wrap text-slate-800">
-                                        {datos.historia_clinica}
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <h2 className="text-xs font-semibold uppercase tracking-wider text-[#0B4F8A]">
+                                            Resumen de historia clínica
+                                        </h2>
+                                        {editandoHistoria ? (
+                                            <BotonGrabarHistoriaClinica
+                                                token={token}
+                                                disabled={guardandoHistoria}
+                                                onTranscripcion={agregarTranscripcionHistoria}
+                                            />
+                                        ) : (
+                                            <button
+                                                type="button"
+                                                onClick={iniciarEdicionHistoria}
+                                                className="rounded-lg border border-[#0B4F8A]/30 bg-[#EAF2FA] px-3 py-1 text-xs font-semibold text-[#0B4F8A] hover:bg-[#DCEAF7]"
+                                            >
+                                                Editar / Grabar por voz
+                                            </button>
+                                        )}
                                     </div>
+
+                                    {editandoHistoria ? (
+                                        <div className="mt-2 space-y-2.5">
+                                            <textarea
+                                                rows={5}
+                                                value={borradorHistoria}
+                                                onChange={(e) => setBorradorHistoria(e.target.value)}
+                                                disabled={guardandoHistoria}
+                                                className="campo-clinico"
+                                            />
+                                            {errorHistoria && (
+                                                <p role="alert" className="text-xs font-medium text-red-700">
+                                                    {errorHistoria}
+                                                </p>
+                                            )}
+                                            <div className="flex flex-wrap items-center justify-end gap-2">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setEditandoHistoria(false);
+                                                        setErrorHistoria("");
+                                                    }}
+                                                    disabled={guardandoHistoria}
+                                                    className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                                                >
+                                                    Cancelar
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={handleGuardarHistoria}
+                                                    disabled={guardandoHistoria}
+                                                    className="rounded-lg bg-[#0B4F8A] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#093E6D] disabled:opacity-60"
+                                                >
+                                                    {guardandoHistoria ? "Guardando..." : "Guardar cambios"}
+                                                </button>
+                                            </div>
+                                        </div>
+                                    ) : (
+                                        <>
+                                            <div className="mt-2 rounded-xl border border-slate-200/80 bg-white/90 p-4 text-sm leading-relaxed whitespace-pre-wrap text-slate-800">
+                                                {datos.historia_clinica}
+                                            </div>
+                                            {mensajeHistoria && (
+                                                <p role="status" className="mt-2 text-xs font-medium text-emerald-700">
+                                                    {mensajeHistoria}
+                                                </p>
+                                            )}
+                                        </>
+                                    )}
                                 </div>
 
                                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">

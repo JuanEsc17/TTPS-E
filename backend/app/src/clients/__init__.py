@@ -12,6 +12,7 @@ from .exceptions import (
     ClienteConexionError,
     ClienteError,
     ClienteServicioError,
+    ClienteTimeoutError,
     ClienteValidacionError,
 )
 from .familiograma_client import (
@@ -24,6 +25,7 @@ from .mercadopago_client import MercadoPagoClient
 from .obra_social_client import ObraSocialClient, ObrasSocialesClient
 from .optimizacion_client import OptimizacionClient
 from .snomed_client import SnomedClient
+from .transcriptor_client import TranscriptorClient
 
 load_dotenv()
 
@@ -39,6 +41,7 @@ __all__ = [
     "ClienteConexionError",
     "ClienteError",
     "ClienteServicioError",
+    "ClienteTimeoutError",
     "ClienteValidacionError",
     "CuponesClient",
     "EmailClient",
@@ -51,4 +54,5 @@ __all__ = [
     "OptimizacionClient",
     "SnomedClient",
     "SupabaseStorageClient",
+    "TranscriptorClient",
 ]

@@ -101,9 +101,23 @@ export async function obtenerFamiliogramaSvgRequest(token, pacienteId) {
     return resp.text();
 }
 
+const EXTENSION_POR_MIME = {
+    "audio/webm": "webm",
+    "audio/mp4": "mp4",
+    "audio/ogg": "ogg",
+    "audio/wav": "wav",
+    "audio/x-wav": "wav",
+    "audio/mpeg": "mp3",
+    "audio/mp3": "mp3",
+    "audio/m4a": "m4a",
+    "audio/x-m4a": "m4a",
+};
+
 export async function transcribirHistoriaClinicaRequest(token, audioBlob, pacienteId = null) {
+    const mimeBase = (audioBlob?.type || "audio/webm").split(";")[0].trim().toLowerCase();
+    const ext = EXTENSION_POR_MIME[mimeBase] || "webm";
     const form = new FormData();
-    form.append("audio", audioBlob, "historia_clinica.webm");
+    form.append("audio", audioBlob, `historia_clinica.${ext}`);
     if (pacienteId) {
         form.append("paciente_id", String(pacienteId));
     }
