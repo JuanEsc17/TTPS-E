@@ -27,15 +27,7 @@ const FILTROS = [
 ];
 
 const ESTADO_EN_CAMINO = "En camino al laboratorio central";
-const ESTADOS_CON_SEGUIMIENTO = new Set([
-    "En camino al laboratorio central",
-    "En laboratorio central",
-    "En espera de retiro",
-    "En viaje a Corea",
-    "En analisis por bioinformatica",
-    "En analisis de un bioinformatico",
-    "Resultado cargado",
-]);
+const ESTADOS_CON_SEGUIMIENTO = new Set([ESTADO_EN_CAMINO]);
 
 function formatearSoloFecha(isoDate) {
     if (!isoDate) return "";
