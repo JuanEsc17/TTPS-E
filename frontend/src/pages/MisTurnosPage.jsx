@@ -577,7 +577,7 @@ export default function MisTurnosPage({ sesion }) {
                                     </div>
                                 )}
 
-                                {turnoDetalle.puede_cancelar && (
+                                {turnoDetalle.puede_cancelar ? (
                                     <div className="border-t border-slate-200 pt-3">
                                         {confirmandoCancelId === turnoDetalle.turno_id ? (
                                             <div className="space-y-2 rounded-xl border border-red-200 bg-red-50 p-3">
@@ -613,7 +613,13 @@ export default function MisTurnosPage({ sesion }) {
                                             </button>
                                         )}
                                     </div>
-                                )}
+                                ) : turnoDetalle.estado_turno === "Confirmado" ? (
+                                    <div className="border-t border-slate-200 pt-3">
+                                        <p className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900">
+                                            El horario de este turno ya pasó y no puede cancelarse. Quedará sujeto al control de asistencia.
+                                        </p>
+                                    </div>
+                                ) : null}
                             </div>
                         ) : (
                             <div className="p-6 text-center text-xs text-slate-500">

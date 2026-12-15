@@ -307,8 +307,8 @@ export default function RegistroMuestraAdminPage({ sesion }) {
                         Registro de toma de muestra
                     </h1>
                     <p className="mt-1 text-sm text-slate-600">
-                        Registrá la extracción confirmada por el centro para pasar el estudio a{" "}
-                        <span className="font-semibold text-slate-800">Lista para retirar</span>.
+                        Registrá la extracción confirmada por el centro para dejar la muestra{" "}
+                        <span className="font-semibold text-slate-800">lista para su retiro</span>.
                     </p>
                 </div>
 
@@ -478,8 +478,8 @@ export default function RegistroMuestraAdminPage({ sesion }) {
                     </p>
                     <p className="mt-1">
                         Estudio #{resultadoExito.estudio_id} ({resultadoExito.paciente_nombre || "Paciente"}{" "}
-                        {resultadoExito.paciente_dni ? `· DNI ${resultadoExito.paciente_dni}` : ""}) pasó a{" "}
-                        <strong>{resultadoExito.estado_estudio}</strong> en{" "}
+                        {resultadoExito.paciente_dni ? `· DNI ${resultadoExito.paciente_dni}` : ""}) quedó{" "}
+                        <strong>listo para ser retirado</strong> en{" "}
                         <strong>{resultadoExito.centro_nombre || "centro de extracción"}</strong>.
                     </p>
                     <p className="mt-1 text-[11px] text-emerald-800">
@@ -492,7 +492,7 @@ export default function RegistroMuestraAdminPage({ sesion }) {
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
                 {/* Columna izquierda: Turnos pendientes */}
                 <aside
-                    aria-label="Turnos con estudio en estado Turno sacado"
+                    aria-label="Turnos pendientes de extracción"
                     className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-6"
                 >
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -502,7 +502,7 @@ export default function RegistroMuestraAdminPage({ sesion }) {
                                     ? `Turnos de hoy · ${formatearFechaCorta(hoyIso)}`
                                     : filtrosAplicados.fecha
                                         ? `Turnos del ${formatearFechaCorta(filtrosAplicados.fecha)}`
-                                        : 'Turnos en estado "Turno sacado"'}
+                                        : "Turnos pendientes de extracción"}
                             </h2>
                             <p className="text-[11px] text-slate-500">
                                 Solo los turnos de la fecha actual ({formatearFechaCorta(hoyIso)})
@@ -522,8 +522,8 @@ export default function RegistroMuestraAdminPage({ sesion }) {
                         <div className="mt-4 rounded-xl border border-dashed border-slate-200 p-5 text-xs text-slate-500">
                             <p>
                                 {filtrosAplicados.fecha
-                                    ? `No hay turnos activos en estado "Turno sacado" para el ${formatearFechaCorta(filtrosAplicados.fecha)} con los filtros aplicados.`
-                                    : 'No hay turnos activos pendientes de toma de muestra con los filtros seleccionados.'}
+                                    ? `No hay turnos pendientes de extracción para el ${formatearFechaCorta(filtrosAplicados.fecha)} con los filtros aplicados.`
+                                    : "No hay turnos activos pendientes de toma de muestra con los filtros seleccionados."}
                             </p>
                             {filtrosAplicados.fecha !== "" && (
                                 <button
@@ -612,7 +612,7 @@ export default function RegistroMuestraAdminPage({ sesion }) {
                                 : "Detalle del turno"}
                         </h2>
                         <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-slate-600">
-                            Turno sacado → Lista para retirar
+                            Pendiente de extracción
                         </span>
                     </div>
 
@@ -740,9 +740,8 @@ export default function RegistroMuestraAdminPage({ sesion }) {
 
                             <div className="rounded-xl border border-cyan-200/80 bg-cyan-50/60 px-4 py-3 text-[11px] text-[#0B4F8A]">
                                 Al confirmar, el turno quedará marcado como <strong>asistido</strong>, se
-                                creará la <strong>Muestra</strong> en estado{" "}
-                                <strong>Lista para retirar</strong> (habilitada para la orden del día del
-                                transportista) y se notificará al paciente.
+                                registrará la muestra extraída para que pueda retirarla el transportista y se
+                                notificará al paciente.
                             </div>
 
                             <div className="flex justify-end pt-1">

@@ -289,6 +289,10 @@ export default function EstudiosResultadosPage({ sesion }) {
                                     ? BADGE_DIAGNOSTICO[est.resultado.diagnostico]
                                     : null;
                                 const requiereRemuestreo = est.estado === "Remuestreo requerido";
+                                const requiereReagendar =
+                                    esPaciente &&
+                                    est.estado === "Turno sacado" &&
+                                    est.habilitado_para_turno;
                                 const enCaminoLab = est.estado === ESTADO_EN_CAMINO;
                                 const tieneMapaSeguimiento =
                                     esPaciente && ESTADOS_CON_SEGUIMIENTO.has(est.estado);
@@ -310,14 +314,14 @@ export default function EstudiosResultadosPage({ sesion }) {
                                                 </span>
                                                 <span
                                                     className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
-                                                        est.tiene_resultado || enCaminoLab
+                                                        est.tiene_resultado || enCaminoLab || requiereReagendar
                                                             ? "border-cyan-200 bg-cyan-50 text-[#0B4F8A]"
                                                             : requiereRemuestreo
                                                                 ? "border-amber-200 bg-amber-50 text-amber-800"
                                                                 : "border-slate-200 bg-slate-100 text-slate-600"
                                                     }`}
                                                 >
-                                                    {est.estado}
+                                                    {requiereReagendar ? "Reagendar turno" : est.estado}
                                                 </span>
                                                 {est.es_pompe_urgente && (
                                                     <span className="rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[10px] font-bold uppercase text-red-700">
@@ -356,6 +360,12 @@ export default function EstudiosResultadosPage({ sesion }) {
                                             {esPaciente && requiereRemuestreo && (
                                                 <p className="text-[11px] font-medium text-amber-800">
                                                     Tu muestra requiere una nueva extracción sin cargo adicional.
+                                                </p>
+                                            )}
+
+                                            {requiereReagendar && (
+                                                <p className="text-[11px] font-medium text-[#0B4F8A]">
+                                                    Tu turno anterior registró inasistencia. Podés volver a solicitar un turno sin cargo adicional.
                                                 </p>
                                             )}
 
@@ -454,7 +464,9 @@ export default function EstudiosResultadosPage({ sesion }) {
                                                             ? "Solicitar nuevo turno"
                                                             : "Solicitar turno"}
                                                     </Link>
-                                                    {(est.estado === "Creado" || est.estado === "Autorizado") && (
+                                                    {(est.estado === "Creado" ||
+                                                        est.estado === "Autorizado" ||
+                                                        est.estado === "Turno sacado") && (
                                                         <Link
                                                             to={`/paciente/estudios/${est.estudio_id}/pago`}
                                                             className="rounded-xl border border-[#0B4F8A] bg-white px-3.5 py-2 text-xs font-semibold text-[#0B4F8A] transition hover:bg-[#EAF2FA] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B4F8A] focus-visible:ring-offset-1"

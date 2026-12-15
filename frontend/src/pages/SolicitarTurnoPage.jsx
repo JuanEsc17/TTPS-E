@@ -508,11 +508,18 @@ export default function SolicitarTurnoPage({ sesion }) {
                                 }}
                                 className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-semibold text-[#0B4F8A] focus:border-[#0B4F8A] focus:outline-none"
                             >
-                                {misEstudios.map((est) => (
-                                    <option key={est.estudio_id} value={est.estudio_id}>
-                                        #{est.estudio_id} · {est.patologia || "Exoma"} ({est.estado})
-                                    </option>
-                                ))}
+                                {misEstudios.map((est) => {
+                                    const etiquetaEstado = est.turno_activo
+                                        ? "Turno reservado"
+                                        : est.estado === "Turno sacado" && est.habilitado_para_turno
+                                            ? `Reagendar · ${est.ausencias}/${est.max_ausencias || 5} ausencias`
+                                            : est.estado;
+                                    return (
+                                        <option key={est.estudio_id} value={est.estudio_id}>
+                                            #{est.estudio_id} · {est.patologia || "Exoma"} ({etiquetaEstado})
+                                        </option>
+                                    );
+                                })}
                             </select>
                         )}
                     </div>
@@ -547,7 +554,9 @@ export default function SolicitarTurnoPage({ sesion }) {
                                         : estudioActual.habilitado_para_turno
                                             ? estudioActual.estado === "Remuestreo requerido"
                                                 ? "Tu muestra requiere una nueva extracción sin costo adicional. Elegí sede y horario."
-                                                : "El pago o la autorización de obra social habilitan la reserva en cualquiera de nuestras sedes."
+                                                : estudioActual.estado === "Turno sacado"
+                                                    ? `Registraste ${estudioActual.ausencias} ausencia${estudioActual.ausencias === 1 ? "" : "s"} previa${estudioActual.ausencias === 1 ? "" : "s"}. Podés reservar un nuevo turno sin costo adicional.`
+                                                    : "El pago o la autorización de obra social habilitan la reserva en cualquiera de nuestras sedes."
                                             : "Para reservar un turno el estudio debe estar autorizado sin saldo pendiente o abonado."}
                             </p>
                         </div>
@@ -574,12 +583,14 @@ export default function SolicitarTurnoPage({ sesion }) {
 
             {estudioActual &&
                 !cargandoInicial &&
-                estudioActual.ausencias >= (estudioActual.max_ausencias || 5) - 2 && (
+                estudioActual.ausencias > 0 && (
                     <div
                         className={`rounded-xl border px-4 py-3 text-xs ${
                             estudioActual.ausencias >= (estudioActual.max_ausencias || 5)
                                 ? "border-red-200 bg-red-50 text-red-900"
-                                : "border-amber-300 bg-amber-50 text-amber-900"
+                                : estudioActual.ausencias >= (estudioActual.max_ausencias || 5) - 2
+                                    ? "border-amber-300 bg-amber-50 text-amber-900"
+                                    : "border-cyan-200 bg-cyan-50/70 text-[#0B4F8A]"
                         }`}
                         role="alert"
                     >
@@ -590,7 +601,12 @@ export default function SolicitarTurnoPage({ sesion }) {
                             </p>
                         ) : (
                             <p>
-                                <strong>¡Atención con tus inasistencias!</strong> El Estudio #{estudioActual.estudio_id} acumula{" "}
+                                <strong>
+                                    {estudioActual.ausencias >= (estudioActual.max_ausencias || 5) - 2
+                                        ? "¡Atención con tus inasistencias!"
+                                        : "Historial de inasistencias:"}
+                                </strong>{" "}
+                                El Estudio #{estudioActual.estudio_id} acumula{" "}
                                 <strong>
                                     {estudioActual.ausencias} de {estudioActual.max_ausencias || 5} ausencias
                                 </strong>
@@ -728,38 +744,45 @@ export default function SolicitarTurnoPage({ sesion }) {
                             </div>
 
                             <div className="border-t border-slate-200 pt-4">
-                                {!confirmarCancelacion ? (
-                                    <button
-                                        type="button"
-                                        onClick={() => setConfirmarCancelacion(true)}
-                                        className="w-full rounded-xl border border-red-200 bg-red-50/70 px-4 py-2.5 text-xs font-semibold text-red-700 transition hover:bg-red-100"
-                                    >
-                                        Cancelar y elegir otro turno
-                                    </button>
-                                ) : (
-                                    <div className="space-y-2 rounded-xl border border-red-200 bg-red-50 p-3">
-                                        <p className="text-xs font-medium text-red-800">
-                                            ¿Confirmás cancelar este turno? No consume ausencias y podrás reservar otro horario.
-                                        </p>
-                                        <div className="flex gap-2">
-                                            <button
-                                                type="button"
-                                                disabled={cancelando}
-                                                onClick={handleCancelarTurno}
-                                                className="flex-1 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
-                                            >
-                                                {cancelando ? "Cancelando..." : "Sí, cancelar"}
-                                            </button>
-                                            <button
-                                                type="button"
-                                                disabled={cancelando}
-                                                onClick={() => setConfirmarCancelacion(false)}
-                                                className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                                            >
-                                                Mantener
-                                            </button>
+                                {turnoActivo.puede_cancelar !== false &&
+                                new Date(turnoActivo.inicio) > new Date() ? (
+                                    !confirmarCancelacion ? (
+                                        <button
+                                            type="button"
+                                            onClick={() => setConfirmarCancelacion(true)}
+                                            className="w-full rounded-xl border border-red-200 bg-red-50/70 px-4 py-2.5 text-xs font-semibold text-red-700 transition hover:bg-red-100"
+                                        >
+                                            Cancelar y elegir otro turno
+                                        </button>
+                                    ) : (
+                                        <div className="space-y-2 rounded-xl border border-red-200 bg-red-50 p-3">
+                                            <p className="text-xs font-medium text-red-800">
+                                                ¿Confirmás cancelar este turno? No consume ausencias y podrás reservar otro horario.
+                                            </p>
+                                            <div className="flex gap-2">
+                                                <button
+                                                    type="button"
+                                                    disabled={cancelando}
+                                                    onClick={handleCancelarTurno}
+                                                    className="flex-1 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                                                >
+                                                    {cancelando ? "Cancelando..." : "Sí, cancelar"}
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    disabled={cancelando}
+                                                    onClick={() => setConfirmarCancelacion(false)}
+                                                    className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                                                >
+                                                    Mantener
+                                                </button>
+                                            </div>
                                         </div>
-                                    </div>
+                                    )
+                                ) : (
+                                    <p className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900">
+                                        El horario de este turno ya pasó y no puede cancelarse. Quedará sujeto al control de asistencia.
+                                    </p>
                                 )}
                             </div>
                         </div>
