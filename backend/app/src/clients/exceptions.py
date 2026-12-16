@@ -28,6 +28,10 @@ class ClienteConexionError(ClienteError):
     """Error de red, timeout o conexion no establecida con el servicio externo."""
 
 
+class ClienteTimeoutError(ClienteConexionError):
+    """El servicio externo excedio el tiempo limite de respuesta."""
+
+
 class ClienteServicioError(ClienteError):
     """Error interno o falla de servicio (500, 502, 503) en la API externa."""
 

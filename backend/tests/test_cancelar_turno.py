@@ -422,3 +422,34 @@ def test_listar_mis_turnos_historial_y_estados(app, client, session, datos_cance
     items_despues = res_despues.get_json()["data"]
     assert items_despues[0]["estado_turno"] == "Cancelado"
     assert items_despues[0]["puede_cancelar"] is False
+
+
+def test_cancelar_turno_horario_pasado_retorna_409_y_queda_pendiente_de_cron(
+    app, client, session, datos_cancelacion
+):
+    """Un turno cuyo horario ya paso no puede cancelarse y espera al cron de ausencias."""
+    turno = datos_cancelacion["turno"]
+    estudio = datos_cancelacion["estudio"]
+    turno.inicio = datetime.now().replace(microsecond=0) - timedelta(minutes=15)
+    session.commit()
+
+    headers_pac = _auth_header_para(app, datos_cancelacion["usuario_paciente"])
+
+    res_mis_turnos = client.get("/api/v1/turnos/mis-turnos", headers=headers_pac)
+    assert res_mis_turnos.status_code == 200
+    assert res_mis_turnos.get_json()["data"][0]["puede_cancelar"] is False
+
+    res_mis_estudios = client.get("/api/v1/turnos/mis-estudios", headers=headers_pac)
+    assert res_mis_estudios.status_code == 200
+    assert res_mis_estudios.get_json()["data"][0]["turno_activo"]["puede_cancelar"] is False
+
+    res_cancel = client.post(f"/api/v1/turnos/{turno.id}/cancelar", headers=headers_pac)
+    assert res_cancel.status_code == 409
+    assert res_cancel.get_json()["ok"] is False
+    assert "pasó" in res_cancel.get_json()["error"].lower()
+
+    session.refresh(turno)
+    session.refresh(estudio)
+    assert turno.activo is True
+    assert turno.asistio is None
+    assert estudio.estado == EstadoEstudio.TURNO_SACADO

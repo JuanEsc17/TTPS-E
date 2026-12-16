@@ -74,21 +74,22 @@ export default function Layout({ sesion, onCerrarSesion }) {
     const { pathname, search } = useLocation();
 
     if (!sesion?.access_token) {
-        return <Navigate to="/login" state={{ from: `${pathname}${search}` }} replace />;
+        return <Navigate to="/login" state={cerrando ? null : { from: `${pathname}${search}` }} replace />;
     }
 
     async function handleCerrarSesion() {
         setCerrando(true);
         setMenuAbierto(false);
-        try {
-            await onCerrarSesion?.();
-        } finally {
-            setCerrando(false);
-        }
+        await onCerrarSesion?.();
     }
 
     const { usuario } = sesion;
     const itemsMenu = MENU_POR_ROL[usuario?.rol] || [];
+    // Solo un item activo: el de ruta mas larga que coincida. Sin esto, en
+    // /medico/pacientes/nuevo se marcaban "Pacientes" y "Alta de paciente".
+    const itemMenuActivo = itemsMenu
+        .filter((i) => pathname === i.to || pathname.startsWith(`${i.to}/`))
+        .reduce((mejor, i) => (!mejor || i.to.length > mejor.to.length ? i : mejor), null);
     const itemActivo =
         pathname === "/cambiar-password"
             ? "Cambiar contraseña"
@@ -102,7 +103,7 @@ export default function Layout({ sesion, onCerrarSesion }) {
                     ? "Historia clínica"
                     : pathname.endsWith("/turno")
                         ? "Turno de extracción"
-                        : itemsMenu.find((i) => pathname.startsWith(i.to))?.label || "Inicio";
+                        : itemMenuActivo?.label || "Inicio";
 
     const contenidoSidebar = (
         <div className="relative flex h-full flex-col justify-between overflow-hidden bg-gradient-to-b from-[#062846] via-[#093D6B] to-[#0B4F8A] p-4 text-white">
@@ -135,8 +136,9 @@ export default function Layout({ sesion, onCerrarSesion }) {
                             key={item.to}
                             to={item.to}
                             onClick={() => setMenuAbierto(false)}
-                            className={({ isActive }) =>
-                                `flex items-center gap-2 rounded-xl px-3 py-2.5 text-sm transition focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 ${isActive
+                            aria-current={item === itemMenuActivo ? "page" : undefined}
+                            className={() =>
+                                `flex items-center gap-2 rounded-xl px-3 py-2.5 text-sm transition focus:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300 ${item === itemMenuActivo
                                     ? "border border-white/20 bg-white/15 font-semibold text-white shadow-xs"
                                     : "text-cyan-100/80 hover:bg-white/10 hover:text-white"
                                 }`

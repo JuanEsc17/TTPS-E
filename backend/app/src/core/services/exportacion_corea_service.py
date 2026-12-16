@@ -47,7 +47,6 @@ _FERIADOS_FIJOS_AR = frozenset(
         (5, 25),  # Revolucion de Mayo
         (6, 20),  # Paso a la Inmortalidad de Belgrano
         (7, 9),   # Dia de la Independencia
-        (12, 8),  # Inmaculada Concepcion
         (12, 25), # Navidad
     }
 )

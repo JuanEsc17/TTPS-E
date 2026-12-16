@@ -1,6 +1,6 @@
 # WORKFLOW: Escenario 6 – Pagar un estudio particular
-**Versión**: 2.3
-**Fecha**: 2026-11-30
+**Versión**: 2.4
+**Fecha**: 2026-12-10
 **Autor**: Workflow Architect
 **Estado**: Approved
 **Implementa**: `.ai/3-Escenarios.md#Escenario-6`
@@ -21,7 +21,7 @@
 
 ## Overview
 
-- **Objetivo**: Iniciar el pago particular del `Presupuesto` de un `Estudio` en **un solo pago o en cuotas**, aplicando opcionalmente un `Cupón` de descuento validado contra la `API de cupones`, generando el registro financiero en `pagos` y el cronograma en `cuotas`, y aplicar los efectos de negocio cuando se confirma el pago único o la primera `Cuota` (habilitar `Sacar turno`).
+- **Objetivo**: Iniciar el pago del `Presupuesto` de un `Estudio` —ya sea particular (`EstadoEstudio.CREADO`) o el **saldo restante / coseguro** de un estudio autorizado con cobertura parcial de `Obra social` (`EstadoEstudio.AUTORIZADO`)— en **un solo pago o en cuotas**, aplicando opcionalmente un `Cupón` de descuento validado contra la `API de cupones` (acumulable con la cobertura de la obra social), generando el registro financiero en `pagos` y el cronograma en `cuotas`, y aplicar los efectos de negocio cuando se confirma el pago único o la primera `Cuota` (habilitar `Sacar turno`).
 - **Contexto**: El `Paciente` realiza el `Estudio` de forma particular, el `Estudio` se encuentra en estado `Creado` (`EstadoEstudio.CREADO`) y cuenta con su `Presupuesto` emitido por el `Administrativo`. Conforme al [ADR-001](../ADRs/ADR-001-pagos-en-cuotas-mercadopago.md), el cobro se hace con la `API de MercadoPago` admitiendo `cantidad_cuotas >= 1` (por ejemplo `1, 3, 6, 12`). Conforme al [ADR-005](../ADRs/ADR-005-frontera-mercadopago-escenarios-06-38.md), este escenario **no habla directamente con MercadoPago**: para cobrar la cuota #1 invoca la operación `generar_checkout_cuota` del Escenario 38, y el webhook del Escenario 38 invoca `confirmar_primera_cuota` (definida acá) cuando esa cuota se aprueba. Si el `Paciente` perdió un pago previo por acumular 5 ausencias (`Pago.anulado == True`), puede iniciar un nuevo plan de pago.
 - **Recursos**: `Estudio` en estado `Creado`, `Presupuesto` emitido, tabla `pagos`, tabla `cuotas`, `Cupón` opcional (Escenario 30), `API de cupones`, operación `generar_checkout_cuota` y webhook del Escenario 38, tabla `registro_modificaciones`.
 - **Episodios**:
@@ -50,7 +50,7 @@
 ## Prerequisites
 
 - El usuario autenticado tiene `Usuario.rol == Rol.PACIENTE`, `debe_cambiar_password == False` y es titular del `Estudio` (`estudio.paciente.usuario_id == usuario_actual.id`).
-- El `Estudio` (`estudios.id == estudio_id`) existe y está en `estudio.estado == EstadoEstudio.CREADO`.
+- El `Estudio` (`estudios.id == estudio_id`) existe y está en `estudio.estado in (EstadoEstudio.CREADO, EstadoEstudio.AUTORIZADO)`. En `AUTORIZADO`, descuenta la `cobertura_obra_social_usd` aprobada en el Escenario 4 (y cualquier descuento de cupón ya consumido en la autorización) y cobra únicamente el saldo restante.
 - Existe un `Presupuesto` emitido para el `Estudio` (`estudio.presupuesto is not None`).
 - No existe ningún registro en `pagos` para ese `presupuesto_id` con `anulado == False` y `estado in (EstadoPago.PAGADO, EstadoPago.PARCIAL)`. (Si existía un `Pago` previo en estado `PENDIENTE` o `RECHAZADO` de un checkout abandonado o fallido, puede reemplazarse o reintentarse).
 - El modelo `Pago` extendido, la tabla `cuotas` y los enums `EstadoPago`, `EstadoCuota`, `MedioPago` existen (**este escenario es dueño de esa migración**, ver RC-1).
@@ -71,16 +71,16 @@
 **Actor**: `router` (`pagos_router`) -> `service` (`economia_service`) -> `repo` (`estudio_repo`, `economia_repo`)
 **Action**:
 1. Verifica que el usuario autenticado tenga `Usuario.rol == Rol.PACIENTE` y `estudio.paciente.usuario_id == usuario_actual.id`.
-2. Bloquea el `Estudio` (`SELECT ... FOR UPDATE`) y verifica `estudio.estado == EstadoEstudio.CREADO` y `estudio.presupuesto is not None`.
+2. Bloquea el `Estudio` (`SELECT ... FOR UPDATE`) y verifica `estudio.estado in (EstadoEstudio.CREADO, EstadoEstudio.AUTORIZADO)` y `estudio.presupuesto is not None`.
 3. Valida `cantidad_cuotas` (`int >= 1` y dentro del máximo permitido configurado en `configuracion`, ej. `1..12`).
-4. Comprueba que no exista ningún `Pago` vigente ya confirmado (`anulado == False` y `estado in (EstadoPago.PAGADO, EstadoPago.PARCIAL)`). Si existe un `Pago` previo en `PENDIENTE` o `RECHAZADO` sin cuotas pagadas, lo marca `anulado = True` y sus cuotas no pagadas pasan a `ANULADA` antes de emitir el nuevo plan.
+4. Antes de anular pagos previos no confirmados, si `estudio.estado == EstadoEstudio.AUTORIZADO`, rescata del `Pago` no anulado vigente la `cobertura_obra_social_usd` (y si existía un cupón ya consumido por el administrativo en la autorización, su `descuento_cupon_usd` previo). Comprueba que no exista ningún `Pago` vigente ya confirmado (`anulado == False` y `estado in (EstadoPago.PAGADO, EstadoPago.PARCIAL)`). Si existe un `Pago` previo en `PENDIENTE` o `RECHAZADO` sin cuotas pagadas, lo marca `anulado = True` y sus cuotas no pagadas pasan a `ANULADA` antes de emitir el nuevo plan.
 **Timeout**: `2s`
 **Input**: `estudio_id`, `cantidad_cuotas`, `codigo_cupon` (opcional), `usuario_actual`.
 **Output on SUCCESS**: `Estudio`, `Presupuesto` y `cantidad_cuotas` validados -> `GO TO STEP 2`
 **Output on FAILURE**:
   - `FAILURE(forbidden)`: No es `Rol.PACIENTE` o no es titular -> `return 403 Forbidden` (`code: "FORBIDDEN_NOT_OWNER"`).
   - `FAILURE(not_found)`: `estudio_id` inexistente -> `return 404 Not Found` (`code: "ESTUDIO_NO_ENCONTRADO"`).
-  - `FAILURE(invalid_state)`: El `Estudio` no está en `Creado` -> `return 409 Conflict` (`code: "ESTADO_ESTUDIO_INVALIDO"`).
+  - `FAILURE(invalid_state)`: El `Estudio` no está en `Creado` ni en `Autorizado` -> `return 409 Conflict` (`code: "ESTADO_ESTUDIO_INVALIDO"`).
   - `FAILURE(validation_error)`: Sin `Presupuesto` (`SIN_PRESUPUESTO`) o `cantidad_cuotas` fuera del rango permitido (`CANTIDAD_CUOTAS_INVALIDA`) -> `return 422 Unprocessable Entity`.
   - `FAILURE(conflict)`: Ya existe un `Pago` activo confirmado (`PAGADO` o `PARCIAL` con `anulado == False`) -> `return 409 Conflict` (`code: "PAGO_YA_REGISTRADO"`).
 
@@ -95,15 +95,17 @@
 ### STEP 2: Validación previa del `Cupón` y cálculo de cuotas
 **Actor**: `service` (`economia_service`) -> `repo` (`economia_repo`) + `clients` (`cupones_client`)
 **Action**:
-1. Si `codigo_cupon` fue informado:
+1. Determina la base a cargo del paciente tras obra social: `saldo_base_usd = max(Decimal("0.00"), presupuesto.monto_total_usd - cobertura_obra_social_usd - descuento_cupon_previo_usd)`.
+2. Si `codigo_cupon` fue informado:
+   - Si ya existe un cupón consumido en la autorización (`descuento_cupon_previo_usd > 0`) -> `422 CUPON_INVALIDO_O_VENCIDO`.
    - Verifica en `cupones` que exista, `cupon.usado == False` y `cupon.paciente_id == estudio.paciente_id`.
    - Verifica que el cupón no esté reservado por otro `Pago` con `anulado == False` y estado `PENDIENTE`/`PARCIAL`/`PAGADO` de **otro** `Presupuesto` (evita aplicar el mismo descuento en dos estudios del paciente). Si lo está -> `CUPON_INVALIDO_O_VENCIDO`.
-    - Consulta vigencia en `API de cupones` con `GET /cupones?estado=paciente` (paginado de a 100; la API no filtra por código, así que se busca el código en las páginas). Si el ítem informa vencimiento, se verifica que no esté vencido (*"Disponible no garantiza vigencia: revisar la fecha"*, `API_Cupones.md`). **No lo consume todavía** para evitar perder el cupón si el paciente abandona el checkout de `MercadoPago`. Al ser una lectura, se reintenta hasta 2 veces.
-   - Calcula `descuento_cupon_usd = round(presupuesto.monto_total_usd * (cupon.descuento_porcentaje / 100), 2)`.
-   - Calcula `monto_neto_usd = max(Decimal("0.00"), presupuesto.monto_total_usd - descuento_cupon_usd)`.
-2. Si no hay cupón: `descuento_cupon_usd = Decimal("0.00")` y `monto_neto_usd = presupuesto.monto_total_usd`.
-3. Si `monto_neto_usd == Decimal("0.00")` (cupón 100%): registra directamente el `Pago` en estado `PAGADO` (`1` cuota en `0.00` pagada), ejecuta los efectos de `confirmar_primera_cuota` (STEP 4) y habilita `Sacar turno` **sin pasar por `MercadoPago`** -> `201 Created` sin `init_point`.
-4. De lo contrario, divide `monto_neto_usd` en `cantidad_cuotas` partes iguales (`monto_cuota_base = floor(monto_neto_usd / cantidad_cuotas, 2)` —redondeo hacia abajo para que la cuota 1 nunca quede negativa—, ajustando la diferencia de centavos en la cuota 1 para que la suma exacta sea `monto_neto_usd`), con `fecha_vencimiento` mensual (`hoy` para cuota 1, `+30 días * (i - 1)` o mismo día del mes siguiente para cuotas `2..N`). Si `monto_cuota_base == 0.00` -> `422 CANTIDAD_CUOTAS_INVALIDA`.
+   - Consulta vigencia en `API de cupones` con `GET /cupones?estado=paciente` (paginado de a 100; la API no filtra por código, así que se busca el código en las páginas). Si el ítem informa vencimiento, se verifica que no esté vencido (*"Disponible no garantiza vigencia: revisar la fecha"*, `API_Cupones.md`). **No lo consume todavía** para evitar perder el cupón si el paciente abandona el checkout de `MercadoPago`. Al ser una lectura, se reintenta hasta 2 veces.
+   - Calcula `descuento_bruto = round(presupuesto.monto_total_usd * (cupon.descuento_porcentaje / 100), 2)` y `descuento_cupon_usd = min(saldo_base_usd, descuento_bruto)` (acumulable con la cobertura de la obra social, topeado al saldo pendiente).
+   - Calcula `monto_neto_usd = max(Decimal("0.00"), saldo_base_usd - descuento_cupon_usd)`.
+3. Si no hay nuevo cupón: `descuento_cupon_usd = descuento_cupon_previo_usd` y `monto_neto_usd = saldo_base_usd`.
+4. Si `monto_neto_usd == Decimal("0.00")` (cupón 100%, o cobertura de obra social + cupón cubren el 100%): registra directamente el `Pago` en estado `PAGADO` (`1` cuota en `0.00` pagada), ejecuta los efectos de `confirmar_primera_cuota` (STEP 4) y habilita `Sacar turno` **sin pasar por `MercadoPago`** -> `201 Created` sin `init_point`.
+5. De lo contrario, divide `monto_neto_usd` en `cantidad_cuotas` partes iguales (`monto_cuota_base = floor(monto_neto_usd / cantidad_cuotas, 2)` —redondeo hacia abajo para que la cuota 1 nunca quede negativa—, ajustando la diferencia de centavos en la cuota 1 para que la suma exacta sea `monto_neto_usd`), con `fecha_vencimiento` mensual (`hoy` para cuota 1, `+30 días * (i - 1)` o mismo día del mes siguiente para cuotas `2..N`). Si `monto_cuota_base == 0.00` -> `422 CANTIDAD_CUOTAS_INVALIDA`.
 **Timeout**: `5s`
 **Input**: `Presupuesto`, `cantidad_cuotas`, `codigo_cupon` (opcional).
 **Output on SUCCESS**: `monto_neto_usd`, `descuento_cupon_usd`, lista de `N` montos y vencimientos de `Cuota` -> `GO TO STEP 3`
@@ -122,7 +124,7 @@
 ### STEP 3: Persistencia del `Pago` y las `Cuotas` y checkout de la cuota #1 (Escenario 38)
 **Actor**: `service` (`economia_service`) -> `repo` (`economia_repo`) -> `generar_checkout_cuota` (**Escenario 38**) -> `PostgreSQL`
 **Action**:
-1. Inserta en `pagos` (`presupuesto_id`, `tipo = TipoPago.PARTICULAR`, `medio_pago = MedioPago.MERCADOPAGO`, `estado = EstadoPago.PENDIENTE`, `cantidad_cuotas`, `monto_usd = monto_neto_usd`, `cupon_id`, `descuento_cupon_usd`, `anulado = False`, `mp_external_reference = f"estudio:{estudio.id}:pago:{uuid}"`) y hace `flush()` para obtener los IDs.
+1. Inserta en `pagos` (`presupuesto_id`, `tipo = TipoPago.OBRA_SOCIAL` si `cobertura_obra_social_usd > 0` o `estudio.estado == EstadoEstudio.AUTORIZADO` else `TipoPago.PARTICULAR`, `medio_pago = MedioPago.MERCADOPAGO`, `estado = EstadoPago.PENDIENTE`, `cantidad_cuotas`, `monto_usd = monto_neto_usd`, `cupon_id`, `descuento_cupon_usd`, `cobertura_obra_social_usd`, `anulado = False`, `mp_external_reference = f"estudio:{estudio.id}:pago:{uuid}"`) y hace `flush()` para obtener los IDs.
 2. Inserta las `N` filas en `cuotas`: `pago_id`, `numero_cuota = 1..N`, `monto_usd = monto_cuota_i`, `fecha_vencimiento`, `estado = EstadoCuota.PENDIENTE`.
 3. Invoca `economia_service.generar_checkout_cuota(cuota_1)` del **Escenario 38**, que crea la preferencia en `MercadoPago` por el monto de la cuota #1 (el total si `N == 1`), guarda `mp_preference_id` en la `Cuota` y devuelve `init_point`. Esa operación **no hace commit**.
 4. Copia `mp_preference_id` también en `pagos` y ejecuta `session.commit()`.
@@ -218,6 +220,7 @@ Transiciones por webhook (especificadas en el Escenario 38, STEP 3):
     "estado": "pendiente",
     "cantidad_cuotas": 3,
     "monto_presupuesto_usd": "560.00",
+    "cobertura_obra_social_usd": "0.00",
     "descuento_cupon_usd": "112.00",
     "monto_neto_usd": "448.00",
     "mp_preference_id": "123456789-abcdef-1234",
@@ -262,10 +265,15 @@ Resumen para la pantalla de pago: monto a abonar, máximo de cuotas y pago vigen
     "estudio_id": 101,
     "estado_estudio": "Creado",
     "presupuesto": { "presupuesto_id": 33, "monto_total_usd": "560.00" },
+    "obra_social": null,
+    "cobertura_obra_social_usd": "0.00",
+    "descuento_cupon_previo_usd": "0.00",
+    "monto_a_pagar_usd": "560.00",
+    "cupon_ya_aplicado": false,
     "cuotas_maximas": 12,
     "pago_vigente": {
-      "pago_id": 104, "estado": "parcial", "cantidad_cuotas": 3,
-      "descuento_cupon_usd": "112.00", "monto_neto_usd": "448.00",
+      "pago_id": 104, "tipo": "particular", "medio_pago": "mercadopago", "estado": "parcial", "cantidad_cuotas": 3,
+      "cobertura_obra_social_usd": "0.00", "descuento_cupon_usd": "112.00", "monto_neto_usd": "448.00",
       "cuotas": [ { "cuota_id": 201, "numero_cuota": 1, "monto_usd": "149.34", "fecha_vencimiento": "2026-11-17", "estado": "pagada" } ]
     },
     "habilitado_sacar_turno": true
@@ -324,6 +332,8 @@ Las `back_urls` que arma el Escenario 38 apuntan a `/paciente/estudios/{estudio_
 | **TC-16: Plan de cuotas con montos chicos** | `monto_neto_usd` de pocos centavos en muchas cuotas. | Las cuotas suman exacto, ninguna es `<= 0`; si la base queda en `0.00` -> `422 CANTIDAD_CUOTAS_INVALIDA`. |
 | **TC-17: Canje rechazado por la API (409 ya canjeado)** | `canjear_cupon` responde `409`. | No se propaga: `VOUCHER_DESYNC_ALERT`, `cupon.usado = True` y se crean los avisos. |
 | **TC-18: Cupón vencido según la API** | El ítem de `GET /cupones?estado=paciente` tiene vencimiento pasado. | `422 CUPON_INVALIDO_O_VENCIDO`; sin filas en `pagos`/`cuotas`. |
+| **TC-19: Pago de saldo restante (coseguro) tras autorización parcial de obra social** | `POST /api/v1/estudios/{id}/pagos` en estudio `Autorizado` con cobertura 80% (USD 400 de USD 500) en `3` cuotas. | `201`; `tipo = obra_social`, `cobertura_obra_social_usd = 400.00`, `monto_neto_usd = 100.00`, 3 cuotas que suman `100.00`; abandonar y reintentar en `1` pago preserva `cobertura_obra_social_usd = 400.00`. |
+| **TC-20: Cupón del paciente cubre el 100% del saldo restante tras obra social** | `POST /api/v1/estudios/{id}/pagos` en estudio `Autorizado` (cobertura 80%, saldo USD 100) con cupón 20%. | `201` con `estado = pagado`, `cobertura_obra_social_usd = 400.00`, `descuento_cupon_usd = 100.00`, `monto_neto_usd = 0.00`, `init_point = null`; consume el cupón y habilita `Sacar turno` sin pasar por `MercadoPago`. |
 
 *Los casos de webhook (approved/rejected, idempotencia, firma inválida) están en el Escenario 38.*
 
@@ -350,3 +360,4 @@ Las `back_urls` que arma el Escenario 38 apuntan a `/paciente/estudios/{estudio_
 | 2026-12-01 | Frontend necesita el monto antes de pagar; checkout abandonado habilitaba el turno; código de cupón en logs. | v2.2: Handoff 3 (`GET .../pago`) y 4 (retorno MP), `ESTADO_ESTUDIO_INVALIDO`, log con `cupon_id`, TC-11 a TC-14. Regla de habilitación de turno exige `PAGADO`/`PARCIAL`. |
 | 2026-12-01 | Revisión de código: el mismo cupón podía descontarse en dos estudios; el redondeo del plan podía dejar la cuota 1 negativa; esquema sin migración. | v2.3: reserva del cupón por `Pago` vigente, base de cuota redondeada hacia abajo, nota de recreación de BD, TC-15 y TC-16. |
 | 2026-12-01 | `API_Cupones.md`: la API filtra por `estado` y "Disponible no garantiza vigencia"; un segundo canje da `409` y no se deben reintentar escrituras. | v2.3: vigencia con `estado=paciente` + chequeo de fecha; canje distingue error transitorio (propaga) de error de negocio (`VOUCHER_DESYNC_ALERT` y continúa). TC-10 aclarado, TC-15 y TC-16 nuevos. |
+| 2026-12-10 | Pago de saldo restante (coseguro) en estudios `Autorizado` con cobertura parcial de obra social: admite `AUTORIZADO` en STEP 1, descuenta `cobertura_obra_social_usd` como un cupón previo, permite elegir cuotas y acumular cupón de descuento, y expone el desglose en `GET .../pago`. | Actualizada a v2.4 |

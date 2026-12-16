@@ -89,7 +89,6 @@ def validar_registrar_autorizacion(payload: Any) -> dict[str, Any]:
     return {
         "resultado": resultado,
         "motivo_rechazo": motivo if rechazada else None,
-        "codigo_cupon": _texto_opcional(payload, "codigo_cupon", 80),
         "demanda_id": _entero_positivo_opcional(payload, "demanda_id"),
         "porcentaje_cobertura": _porcentaje_opcional(payload, "porcentaje_cobertura"),
     }

@@ -36,12 +36,6 @@ const TRAMITE_OBRA_SOCIAL = {
         titulo: "Esperando la autorización de tu obra social",
         texto: "Ya enviamos la solicitud. Te vamos a avisar por la app y por correo cuando la obra social responda.",
     },
-    Autorizado: {
-        tono: "emerald",
-        titulo: "Tu obra social autorizó el estudio",
-        texto: "No tenés que pagar nada más. Ya podés sacar el turno de extracción.",
-        conTurno: true,
-    },
     Rechazado: {
         tono: "amber",
         titulo: "Tu obra social rechazó el estudio",
@@ -334,7 +328,15 @@ export default function PagarEstudioPage({ sesion }) {
 
     const cargando = Boolean(token) && carga.recargaId !== recargaId;
     const resumen = carga.recargaId === recargaId ? carga.resumen : null;
-    const enTramiteOs = Boolean(resumen && TRAMITE_OBRA_SOCIAL[resumen.estado_estudio]);
+    const pagoResumen = resumen?.pago_vigente || null;
+    const esAutorizado = resumen?.estado_estudio === "Autorizado";
+    const cubiertoTotalOs = Boolean(
+        esAutorizado &&
+            (pagoResumen
+                ? pagoResumen.estado === "pagado" && pagoResumen.medio_pago === "obra_social"
+                : Number(resumen?.monto_a_pagar_usd || 0) === 0)
+    );
+    const enTramiteOs = Boolean(resumen && (TRAMITE_OBRA_SOCIAL[resumen.estado_estudio] || cubiertoTotalOs));
     const errorCarga = carga.recargaId === recargaId ? carga.error : "";
     const errorCupon = errorEnvio?.code === "CUPON_INVALIDO_O_VENCIDO" ? errorEnvio.mensaje : "";
     const errorGeneral = errorEnvio && !errorCupon ? errorEnvio.mensaje : "";
@@ -429,15 +431,18 @@ export default function PagarEstudioPage({ sesion }) {
         }
         if (!resumen) return null;
 
-        // Cupón 100%: el pago queda confirmado sin pasar por MercadoPago
+        // Cupón 100% (o cobertura OS + cupón 100%): el pago queda confirmado sin pasar por MercadoPago
         if (plan?.estado === "pagado") {
+            const conCobertura = Number(plan.cobertura_obra_social_usd || 0) > 0;
             return (
                 <Tarjeta tono="emerald">
                     <h2 ref={tituloPlanRef} tabIndex={-1} className="text-base font-semibold text-slate-900 focus:outline-none">
                         Pago confirmado
                     </h2>
                     <p className="mt-1 text-sm text-slate-600">
-                        Tu cupón cubrió el total del estudio. Ya podés sacar el turno de extracción.
+                        {conCobertura
+                            ? "La cobertura de tu obra social junto con tu cupón cubrieron el total del estudio. Ya podés sacar el turno de extracción."
+                            : "Tu cupón cubrió el total del estudio. Ya podés sacar el turno de extracción."}
                     </p>
                     <Link to={rutaTurno} className={`${BOTON_PRIMARIO} mt-4`}>Sacar turno de extracción</Link>
                 </Tarjeta>
@@ -447,13 +452,17 @@ export default function PagarEstudioPage({ sesion }) {
         // Plan creado: se muestra lo que calculó el servidor antes de ir a MercadoPago
         if (plan) {
             const checkout = urlSegura(plan.init_point);
+            const conCobertura = Number(plan.cobertura_obra_social_usd || 0) > 0;
             return (
                 <Tarjeta>
                     <h2 ref={tituloPlanRef} tabIndex={-1} className="text-base font-semibold text-slate-900 focus:outline-none">
                         Revisá tu plan de pago
                     </h2>
-                    <dl className="mt-3 grid grid-cols-1 gap-2 text-sm sm:grid-cols-3">
+                    <dl className={`mt-3 grid grid-cols-1 gap-2 text-sm ${conCobertura ? "sm:grid-cols-4" : "sm:grid-cols-3"}`}>
                         <div><dt className="text-xs text-slate-500">Presupuesto</dt><dd className="font-mono">{formatearUsd(plan.monto_presupuesto_usd)}</dd></div>
+                        {conCobertura && (
+                            <div><dt className="text-xs text-slate-500">Cobertura obra social</dt><dd className="font-mono text-emerald-700">- {formatearUsd(plan.cobertura_obra_social_usd)}</dd></div>
+                        )}
                         <div><dt className="text-xs text-slate-500">Descuento por cupón</dt><dd className="font-mono">{formatearUsd(plan.descuento_cupon_usd)}</dd></div>
                         <div><dt className="text-xs text-slate-500">Total a pagar</dt><dd className="font-mono font-semibold text-slate-900">{formatearUsd(plan.monto_neto_usd)}</dd></div>
                     </dl>
@@ -519,14 +528,47 @@ export default function PagarEstudioPage({ sesion }) {
             );
         }
 
+        if (cubiertoTotalOs) {
+            return (
+                <Tarjeta tono="emerald">
+                    <h2 className="text-base font-semibold text-slate-900">Tu obra social autorizó el estudio</h2>
+                    <p className="mt-1 text-sm text-slate-600">
+                        No tenés que pagar nada más. Ya podés sacar el turno de extracción.
+                    </p>
+                    {Number(resumen.cobertura_obra_social_usd || 0) > 0 && (
+                        <p className="mt-2 text-xs text-slate-500">
+                            Presupuesto <span className="font-mono">{formatearUsd(presupuesto.monto_total_usd)}</span> · Cobertura{" "}
+                            {resumen.obra_social?.nombre ? `${resumen.obra_social.nombre} ` : "obra social "}
+                            <span className="font-mono">{formatearUsd(resumen.cobertura_obra_social_usd)}</span>
+                            {Number(pagoVigente?.descuento_cupon_usd || 0) > 0 && (
+                                <>
+                                    {" "}· Cupón <span className="font-mono">{formatearUsd(pagoVigente.descuento_cupon_usd)}</span>
+                                </>
+                            )}
+                        </p>
+                    )}
+                    <Link to={rutaTurno} className={`${BOTON_PRIMARIO} mt-4`}>Sacar turno de extracción</Link>
+                </Tarjeta>
+            );
+        }
+
         if (pagoVigente && ESTADOS_CONFIRMADOS.includes(pagoVigente.estado)) {
             const esParcial = pagoVigente.estado === "parcial";
+            const coberturaConfirmada = Number(pagoVigente.cobertura_obra_social_usd || 0);
+            const puedeSacarTurnoAhora =
+                resumen.habilitado_sacar_turno &&
+                (resumen.estado_estudio === "Creado" || resumen.estado_estudio === "Autorizado");
             return (
                 <Tarjeta tono="emerald">
                     <h2 className="text-base font-semibold text-slate-900">
                         {esParcial ? "Tu pago está en curso" : "Tu pago está completo"}
                     </h2>
                     <p className="mt-1 text-sm text-slate-600">
+                        {coberturaConfirmada > 0 && (
+                            <>
+                                Cobertura obra social: <span className="font-mono">{formatearUsd(coberturaConfirmada)}</span> ·{" "}
+                            </>
+                        )}
                         Total del plan: <span className="font-mono">{formatearUsd(pagoVigente.monto_neto_usd)}</span> en {pagoVigente.cantidad_cuotas} {pagoVigente.cantidad_cuotas === 1 ? "pago" : "cuotas"}.
                     </p>
                     {errorCuota && (
@@ -545,25 +587,66 @@ export default function PagarEstudioPage({ sesion }) {
                         pagandoCuotaId={pagandoCuotaId}
                         onPagarCuota={handlePagarCuota}
                     />
-                    {resumen.habilitado_sacar_turno && resumen.estado_estudio === "Creado" && (
+                    {puedeSacarTurnoAhora && (
                         <Link to={rutaTurno} className={`${BOTON_PRIMARIO} mt-4`}>Sacar turno de extracción</Link>
                     )}
                 </Tarjeta>
             );
         }
 
+        const esCoseguro = esAutorizado;
+        const coberturaOs = Number(resumen.cobertura_obra_social_usd || 0);
+        const descuentoPrevio = Number(resumen.descuento_cupon_previo_usd || 0);
+        const montoBasePago = esCoseguro
+            ? Number(resumen.monto_a_pagar_usd ?? presupuesto.monto_total_usd)
+            : Number(presupuesto.monto_total_usd);
+        const pagoMpPendiente = pagoVigente?.estado === "pendiente" && pagoVigente?.medio_pago === "mercadopago";
         const opciones = opcionesCuotas(cuotasMaximas);
         return (
             <Tarjeta>
-                <p className="text-sm text-slate-600">Monto del presupuesto</p>
-                <p className="font-mono text-2xl font-semibold text-slate-900">{formatearUsd(presupuesto.monto_total_usd)}</p>
+                {esCoseguro ? (
+                    <div className="space-y-4">
+                        <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs text-emerald-950">
+                            <p className="font-semibold text-emerald-900">
+                                Tu obra social{resumen.obra_social?.nombre ? ` (${resumen.obra_social.nombre})` : ""} autorizó el estudio
+                            </p>
+                            <p className="mt-0.5 text-emerald-800">
+                                La cobertura ya fue descontada del presupuesto. Elegí cómo querés pagar el saldo restante para habilitar tu turno de extracción.
+                            </p>
+                        </div>
+                        <dl className="grid grid-cols-1 gap-2 rounded-xl border border-slate-100 bg-slate-50/70 p-3.5 text-sm sm:grid-cols-3">
+                            <div>
+                                <dt className="text-xs text-slate-500">Presupuesto total</dt>
+                                <dd className="font-mono text-slate-700">{formatearUsd(presupuesto.monto_total_usd)}</dd>
+                            </div>
+                            <div>
+                                <dt className="text-xs text-slate-500">
+                                    Cobertura obra social{descuentoPrevio > 0 ? " + cupón" : ""}
+                                </dt>
+                                <dd className="font-mono text-emerald-700">
+                                    - {formatearUsd(coberturaOs + descuentoPrevio)}
+                                </dd>
+                            </div>
+                            <div>
+                                <dt className="text-xs text-slate-500">Saldo a pagar</dt>
+                                <dd className="font-mono text-lg font-semibold text-slate-900">{formatearUsd(montoBasePago)}</dd>
+                            </div>
+                        </dl>
+                    </div>
+                ) : (
+                    <>
+                        <p className="text-sm text-slate-600">Monto del presupuesto</p>
+                        <p className="font-mono text-2xl font-semibold text-slate-900">{formatearUsd(presupuesto.monto_total_usd)}</p>
+                    </>
+                )}
 
-                {pagoVigente?.estado === "pendiente" && (
+                {pagoMpPendiente && (
                     <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
                         Tenés un pago iniciado que no se completó. Si continuás, se reemplaza por el nuevo.
                     </p>
                 )}
-        
+
+                {!esCoseguro && (
                 <fieldset className="mt-5">
                     <legend className="mb-2 text-xs font-medium text-slate-700">¿Cómo vas a financiar el estudio?</legend>
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -596,8 +679,9 @@ export default function PagarEstudioPage({ sesion }) {
                         })}
                     </div>
                 </fieldset>
+                )}
 
-                {modalidad === "obra_social" ? (
+                {!esCoseguro && modalidad === "obra_social" ? (
                     <form onSubmit={handleSolicitarObraSocial} noValidate className="mt-5 space-y-4">
                         {errorOs && (
                             <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700">
@@ -717,7 +801,7 @@ export default function PagarEstudioPage({ sesion }) {
                                             <span className="font-medium text-slate-900">{n === 1 ? "1 pago" : `${n} cuotas`}</span>
                                         </span>
                                         <span className="mt-0.5 pl-5 font-mono text-[11px] text-slate-500">
-                                            {n === 1 ? "" : "aprox. "}{formatearUsd(Number(presupuesto.monto_total_usd) / n)}
+                                            {n === 1 ? "" : "aprox. "}{formatearUsd(montoBasePago / n)}
                                             {n === 1 ? "" : " c/u"}
                                         </span>
                                     </label>
@@ -726,6 +810,11 @@ export default function PagarEstudioPage({ sesion }) {
                         </div>
                     </fieldset>
 
+                    {resumen.cupon_ya_aplicado ? (
+                        <p className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
+                            Ya se aplicó un cupón de descuento en la autorización de tu obra social.
+                        </p>
+                    ) : (
                     <div>
                         <label htmlFor="pago-cupon" className="mb-1.5 block text-xs font-medium text-slate-700">
                             Cupón de descuento (opcional)
@@ -749,11 +838,13 @@ export default function PagarEstudioPage({ sesion }) {
                             <p id="pago-cupon-error" className="mt-1 text-[11px] font-medium text-red-600">{errorCupon}</p>
                         ) : (
                             <p id="pago-cupon-ayuda" className="mt-1 text-[11px] text-slate-500">
-                                El descuento se aplica antes de dividir en cuotas.
+                                {esCoseguro
+                                    ? "Se acumula con la cobertura de tu obra social antes de dividir en cuotas."
+                                    : "El descuento se aplica antes de dividir en cuotas."}
                             </p>
 
                         )}
-                                                {misCupones.length > 0 && (
+                        {misCupones.length > 0 && (
                             <div className="mt-2 flex flex-wrap gap-2">
                                 {misCupones.map((c) => (
                                     <button
@@ -771,6 +862,7 @@ export default function PagarEstudioPage({ sesion }) {
                             </div>
                         )}
                     </div>
+                    )}
 
                     <button type="submit" disabled={enviando} className={BOTON_PRIMARIO}>
                         {enviando ? "Preparando pago…" : "Continuar"}

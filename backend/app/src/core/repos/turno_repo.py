@@ -113,6 +113,24 @@ class TurnoRepo:
         return db.session.execute(stmt).scalars().first()
 
     @staticmethod
+    def buscar_turno_activo_de_paciente_en_horario(
+        paciente_id: int,
+        inicio: datetime,
+    ) -> Turno | None:
+        """Busca si el paciente ya tiene otro turno activo en la misma fecha y hora."""
+        stmt = (
+            select(Turno)
+            .options(joinedload(Turno.centro))
+            .where(
+                Turno.paciente_id == paciente_id,
+                Turno.inicio == inicio,
+                Turno.activo.is_(True),
+                Turno.asistio.is_(None),
+            )
+        )
+        return db.session.execute(stmt).scalars().first()
+
+    @staticmethod
     def listar_turnos_ocupados(centro_id: int, fecha: date) -> list[Turno]:
         """Retorna los turnos activos reservados para un centro en una fecha dada."""
         inicio_dia = datetime.combine(fecha, time.min)

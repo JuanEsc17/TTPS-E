@@ -74,10 +74,6 @@ class EconomiaRepo:
         return [(estudio, total) for estudio, total in db.session.execute(stmt).all()]
 
     @staticmethod
-    def obtener_obra_social(obra_social_id: int) -> ObraSocial | None:
-        return db.session.get(ObraSocial, obra_social_id)
-
-    @staticmethod
     def upsert_obra_social(*, rnos: str, nombre: str, porcentaje_cobertura: Decimal) -> ObraSocial:
         """Copia local de una obra social de la API: busca por RNOS, si no por nombre; crea o actualiza."""
         obra_social = db.session.scalar(select(ObraSocial).where(ObraSocial.rnos == rnos))

@@ -45,8 +45,8 @@
 ## Prerequisites
 
 - El usuario autenticado tiene sesión activa y `Usuario.rol == Rol.PACIENTE` (cualquier intento de un `Médico` u otro rol debe ser rechazado con `403 Forbidden`).
-- Existe el `Turno` (`turnos.id == turno_id`) con `turno.activo == True` y `turno.asistio is None`.
-- El `Turno` pertenece al `Paciente` autenticado (`turno.paciente.usuario_id == usuario_actual.id`).
+- El `Turno` (`turnos.id == turno_id`) pertenece al `Paciente` autenticado (`turno.paciente.usuario_id == usuario_actual.id`).
+- El `Turno` tiene `turno.activo == True`, `turno.asistio is None` y su horario aún no pasó (`turno.inicio > ahora`).
 - El `Estudio` asociado (`turno.estudio`) se encuentra en `estudio.estado == EstadoEstudio.TURNO_SACADO`.
 
 ---
@@ -68,13 +68,14 @@ El `Paciente` visualiza su `Turno` vigente en la plataforma y presiona `"Cancela
 3. Verifica que `turno.paciente.usuario_id == usuario_actual.id`.
 4. Verifica que `turno.activo == True` y `turno.asistio is None`.
 5. Verifica que `estudio.estado == EstadoEstudio.TURNO_SACADO` y que no exista una `Muestra` ya tomada para este `turno_id`.
+6. Verifica que el horario del turno aún no haya comenzado/pasado (`turno.inicio > ahora`); si ya pasó, queda sujeto al control automático de ausencias de las 18:00 hs.
 **Timeout**: `2s`
 **Input**: `turno_id`, `usuario_actual`
 **Output on SUCCESS**: `Turno` y `Estudio` bloqueados en transacción -> `GO TO STEP 2`
 **Output on FAILURE**:
   - `FAILURE(forbidden)`: El usuario es un `Médico` (`Rol.MEDICO` / `Rol.GERENTE_MEDICO`), otro rol, o es un `Paciente` distinto del titular del turno -> `return 403 Forbidden` (`{"ok": false, "error": "Solo el paciente titular puede cancelar su turno de extracción. El médico no puede cancelar un turno.", "code": "FORBIDDEN_CANCELAR_TURNO", "retryable": false}`).
   - `FAILURE(not_found)`: `turno_id` no existe -> `return 404 Not Found` (`code: "TURNO_NO_ENCONTRADO"`).
-  - `FAILURE(conflict)` / `FAILURE(invalid_state)`: El `Turno` ya estaba cancelado (`turno.activo == False`), o ya fue registrado como asistido/ausente (`turno.asistio is not None`), o el `Estudio` ya avanzó a `Lista para retirar` -> `return 409 Conflict` (`{"ok": false, "error": "El turno ya fue cancelado o ya fue procesado y no puede cancelarse", "code": "TURNO_NO_CANCELABLE", "retryable": false}`).
+  - `FAILURE(conflict)` / `FAILURE(invalid_state)`: El `Turno` ya estaba cancelado (`turno.activo == False`), o ya fue registrado como asistido/ausente (`turno.asistio is not None`), o su horario ya pasó (`turno.inicio <= ahora`), o el `Estudio` ya avanzó a `Lista para retirar` -> `return 409 Conflict` (`{"ok": false, "error": "No se puede cancelar un turno cuyo horario ya pasó. Quedará sujeto al control de asistencia."}` / `"El turno ya fue cancelado o ya fue procesado y no puede cancelarse"`).
 
 **Observable states during this step**:
   - **Customer/Actor (`Paciente`) sees**: Spinner `"Cancelando turno..."`.

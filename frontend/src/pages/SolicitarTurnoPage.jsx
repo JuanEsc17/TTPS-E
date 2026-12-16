@@ -197,6 +197,30 @@ export default function SolicitarTurnoPage({ sesion }) {
         [misEstudios, estudioSeleccionadoId]
     );
 
+    const turnosActivosPacientePorClave = useMemo(() => {
+        const mapa = new Map();
+        for (const est of misEstudios) {
+            if (est.estudio_id === estudioSeleccionadoId || !est.turno_activo?.inicio) {
+                continue;
+            }
+            const clave = est.turno_activo.inicio.slice(0, 16);
+            mapa.set(clave, {
+                estudioId: est.estudio_id,
+                centroNombre:
+                    est.turno_activo.centro?.nombre ||
+                    `Centro #${est.turno_activo.centro_id}`,
+                hora: formatearHoraDeIso(est.turno_activo.inicio),
+                fecha: est.turno_activo.inicio.slice(0, 10),
+            });
+        }
+        return mapa;
+    }, [misEstudios, estudioSeleccionadoId]);
+
+    const conflictoHorarioSeleccionado = useMemo(() => {
+        if (!slotSeleccionadoIso) return null;
+        return turnosActivosPacientePorClave.get(slotSeleccionadoIso.slice(0, 16)) || null;
+    }, [slotSeleccionadoIso, turnosActivosPacientePorClave]);
+
     const turnoActivo = estudioActual?.turno_activo || null;
     const puedeReservarEstudio = Boolean(estudioActual?.habilitado_para_turno && !turnoActivo);
     const fechaFueraDeRango = Boolean(
@@ -310,6 +334,12 @@ export default function SolicitarTurnoPage({ sesion }) {
         }
         if (!centroSeleccionadoId || !slotSeleccionadoIso) {
             setError("Seleccioná un centro de extracción y un horario disponible.");
+            return;
+        }
+        if (conflictoHorarioSeleccionado) {
+            setError(
+                `No podés reservar este horario: ya tenés otro turno el ${conflictoHorarioSeleccionado.fecha.split("-").reverse().join("/")} a las ${conflictoHorarioSeleccionado.hora} hs en ${conflictoHorarioSeleccionado.centroNombre} (Estudio #${conflictoHorarioSeleccionado.estudioId}).`
+            );
             return;
         }
 
@@ -478,11 +508,18 @@ export default function SolicitarTurnoPage({ sesion }) {
                                 }}
                                 className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-semibold text-[#0B4F8A] focus:border-[#0B4F8A] focus:outline-none"
                             >
-                                {misEstudios.map((est) => (
-                                    <option key={est.estudio_id} value={est.estudio_id}>
-                                        #{est.estudio_id} · {est.patologia || "Exoma"} ({est.estado})
-                                    </option>
-                                ))}
+                                {misEstudios.map((est) => {
+                                    const etiquetaEstado = est.turno_activo
+                                        ? "Turno reservado"
+                                        : est.estado === "Turno sacado" && est.habilitado_para_turno
+                                            ? `Reagendar · ${est.ausencias}/${est.max_ausencias || 5} ausencias`
+                                            : est.estado;
+                                    return (
+                                        <option key={est.estudio_id} value={est.estudio_id}>
+                                            #{est.estudio_id} · {est.patologia || "Exoma"} ({etiquetaEstado})
+                                        </option>
+                                    );
+                                })}
                             </select>
                         )}
                     </div>
@@ -517,8 +554,10 @@ export default function SolicitarTurnoPage({ sesion }) {
                                         : estudioActual.habilitado_para_turno
                                             ? estudioActual.estado === "Remuestreo requerido"
                                                 ? "Tu muestra requiere una nueva extracción sin costo adicional. Elegí sede y horario."
-                                                : "El pago o la autorización de obra social habilitan la reserva en cualquiera de nuestras sedes."
-                                            : "Para reservar un turno el estudio debe estar autorizado por obra social o abonado."}
+                                                : estudioActual.estado === "Turno sacado"
+                                                    ? `Registraste ${estudioActual.ausencias} ausencia${estudioActual.ausencias === 1 ? "" : "s"} previa${estudioActual.ausencias === 1 ? "" : "s"}. Podés reservar un nuevo turno sin costo adicional.`
+                                                    : "El pago o la autorización de obra social habilitan la reserva en cualquiera de nuestras sedes."
+                                            : "Para reservar un turno el estudio debe estar autorizado sin saldo pendiente o abonado."}
                             </p>
                         </div>
                     </div>
@@ -544,12 +583,14 @@ export default function SolicitarTurnoPage({ sesion }) {
 
             {estudioActual &&
                 !cargandoInicial &&
-                estudioActual.ausencias >= (estudioActual.max_ausencias || 5) - 2 && (
+                estudioActual.ausencias > 0 && (
                     <div
                         className={`rounded-xl border px-4 py-3 text-xs ${
                             estudioActual.ausencias >= (estudioActual.max_ausencias || 5)
                                 ? "border-red-200 bg-red-50 text-red-900"
-                                : "border-amber-300 bg-amber-50 text-amber-900"
+                                : estudioActual.ausencias >= (estudioActual.max_ausencias || 5) - 2
+                                    ? "border-amber-300 bg-amber-50 text-amber-900"
+                                    : "border-cyan-200 bg-cyan-50/70 text-[#0B4F8A]"
                         }`}
                         role="alert"
                     >
@@ -560,7 +601,12 @@ export default function SolicitarTurnoPage({ sesion }) {
                             </p>
                         ) : (
                             <p>
-                                <strong>¡Atención con tus inasistencias!</strong> El Estudio #{estudioActual.estudio_id} acumula{" "}
+                                <strong>
+                                    {estudioActual.ausencias >= (estudioActual.max_ausencias || 5) - 2
+                                        ? "¡Atención con tus inasistencias!"
+                                        : "Historial de inasistencias:"}
+                                </strong>{" "}
+                                El Estudio #{estudioActual.estudio_id} acumula{" "}
                                 <strong>
                                     {estudioActual.ausencias} de {estudioActual.max_ausencias || 5} ausencias
                                 </strong>
@@ -698,38 +744,45 @@ export default function SolicitarTurnoPage({ sesion }) {
                             </div>
 
                             <div className="border-t border-slate-200 pt-4">
-                                {!confirmarCancelacion ? (
-                                    <button
-                                        type="button"
-                                        onClick={() => setConfirmarCancelacion(true)}
-                                        className="w-full rounded-xl border border-red-200 bg-red-50/70 px-4 py-2.5 text-xs font-semibold text-red-700 transition hover:bg-red-100"
-                                    >
-                                        Cancelar y elegir otro turno
-                                    </button>
-                                ) : (
-                                    <div className="space-y-2 rounded-xl border border-red-200 bg-red-50 p-3">
-                                        <p className="text-xs font-medium text-red-800">
-                                            ¿Confirmás cancelar este turno? No consume ausencias y podrás reservar otro horario.
-                                        </p>
-                                        <div className="flex gap-2">
-                                            <button
-                                                type="button"
-                                                disabled={cancelando}
-                                                onClick={handleCancelarTurno}
-                                                className="flex-1 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
-                                            >
-                                                {cancelando ? "Cancelando..." : "Sí, cancelar"}
-                                            </button>
-                                            <button
-                                                type="button"
-                                                disabled={cancelando}
-                                                onClick={() => setConfirmarCancelacion(false)}
-                                                className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                                            >
-                                                Mantener
-                                            </button>
+                                {turnoActivo.puede_cancelar !== false &&
+                                new Date(turnoActivo.inicio) > new Date() ? (
+                                    !confirmarCancelacion ? (
+                                        <button
+                                            type="button"
+                                            onClick={() => setConfirmarCancelacion(true)}
+                                            className="w-full rounded-xl border border-red-200 bg-red-50/70 px-4 py-2.5 text-xs font-semibold text-red-700 transition hover:bg-red-100"
+                                        >
+                                            Cancelar y elegir otro turno
+                                        </button>
+                                    ) : (
+                                        <div className="space-y-2 rounded-xl border border-red-200 bg-red-50 p-3">
+                                            <p className="text-xs font-medium text-red-800">
+                                                ¿Confirmás cancelar este turno? No consume ausencias y podrás reservar otro horario.
+                                            </p>
+                                            <div className="flex gap-2">
+                                                <button
+                                                    type="button"
+                                                    disabled={cancelando}
+                                                    onClick={handleCancelarTurno}
+                                                    className="flex-1 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                                                >
+                                                    {cancelando ? "Cancelando..." : "Sí, cancelar"}
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    disabled={cancelando}
+                                                    onClick={() => setConfirmarCancelacion(false)}
+                                                    className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                                                >
+                                                    Mantener
+                                                </button>
+                                            </div>
                                         </div>
-                                    </div>
+                                    )
+                                ) : (
+                                    <p className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900">
+                                        El horario de este turno ya pasó y no puede cancelarse. Quedará sujeto al control de asistencia.
+                                    </p>
                                 )}
                             </div>
                         </div>
@@ -913,6 +966,24 @@ export default function SolicitarTurnoPage({ sesion }) {
                                             Solo podés elegir fechas desde hoy hasta 4 meses después ({fechaMaxima}).
                                         </p>
                                     )}
+
+                                    {conflictoHorarioSeleccionado && (
+                                        <div
+                                            role="alert"
+                                            className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900"
+                                        >
+                                            <strong>Horario no disponible para vos:</strong> ya tenés otro turno reservado el{" "}
+                                            <strong>
+                                                {conflictoHorarioSeleccionado.fecha
+                                                    .split("-")
+                                                    .reverse()
+                                                    .join("/")}
+                                            </strong>{" "}
+                                            a las <strong>{conflictoHorarioSeleccionado.hora} hs</strong> en{" "}
+                                            <strong>{conflictoHorarioSeleccionado.centroNombre}</strong> (Estudio #
+                                            {conflictoHorarioSeleccionado.estudioId}). Elegí otro horario o cancelá el turno anterior.
+                                        </div>
+                                    )}
                                 </div>
 
                                 {/* Grilla de slots disponibles */}
@@ -963,6 +1034,11 @@ export default function SolicitarTurnoPage({ sesion }) {
                                                         {grupo.horas.map((hora) => {
                                                             const isoLibre = mapaSlotsPorHora.get(hora);
                                                             const disponible = Boolean(isoLibre);
+                                                            const conflictoOtroTurno = disponible
+                                                                ? turnosActivosPacientePorClave.get(
+                                                                      isoLibre.slice(0, 16)
+                                                                  ) || null
+                                                                : null;
                                                             const elegido =
                                                                 disponible &&
                                                                 slotSeleccionadoIso === isoLibre;
@@ -972,20 +1048,29 @@ export default function SolicitarTurnoPage({ sesion }) {
                                                                     key={hora}
                                                                     type="button"
                                                                     disabled={!disponible}
-                                                                    onClick={() =>
-                                                                        setSlotSeleccionadoIso(isoLibre)
-                                                                    }
+                                                                    onClick={() => {
+                                                                        setSlotSeleccionadoIso(
+                                                                            isoLibre
+                                                                        );
+                                                                        setError("");
+                                                                    }}
                                                                     title={
-                                                                        disponible
-                                                                            ? `Seleccionar ${hora} hs`
-                                                                            : "Horario ocupado"
+                                                                        !disponible
+                                                                            ? "Horario ocupado"
+                                                                            : conflictoOtroTurno
+                                                                                ? `Ya tenés turno a las ${hora} hs en ${conflictoOtroTurno.centroNombre} (Estudio #${conflictoOtroTurno.estudioId})`
+                                                                                : `Seleccionar ${hora} hs`
                                                                     }
                                                                     className={`rounded-lg border py-1.5 text-xs font-semibold transition ${
-                                                                        elegido
-                                                                            ? "border-[#0B4F8A] bg-gradient-to-r from-[#0B4F8A] to-[#0E7490] text-white shadow-xs"
-                                                                            : disponible
-                                                                                ? "border-slate-200 bg-white text-slate-700 hover:border-[#0B4F8A] hover:bg-[#EAF2FA]/60"
-                                                                                : "cursor-not-allowed border-slate-100 bg-slate-100/70 text-slate-300 line-through"
+                                                                        elegido && conflictoOtroTurno
+                                                                            ? "border-amber-600 bg-amber-600 text-white shadow-xs"
+                                                                            : elegido
+                                                                                ? "border-[#0B4F8A] bg-gradient-to-r from-[#0B4F8A] to-[#0E7490] text-white shadow-xs"
+                                                                                : conflictoOtroTurno
+                                                                                    ? "border-amber-300 bg-amber-50/90 text-amber-800 hover:border-amber-500 hover:bg-amber-100/80"
+                                                                                    : disponible
+                                                                                        ? "border-slate-200 bg-white text-slate-700 hover:border-[#0B4F8A] hover:bg-[#EAF2FA]/60"
+                                                                                        : "cursor-not-allowed border-slate-100 bg-slate-100/70 text-slate-300 line-through"
                                                                     }`}
                                                                 >
                                                                     {hora}
@@ -995,6 +1080,24 @@ export default function SolicitarTurnoPage({ sesion }) {
                                                     </div>
                                                 </div>
                                             ))}
+                                        </div>
+                                    )}
+
+                                    {conflictoHorarioSeleccionado && (
+                                        <div
+                                            role="alert"
+                                            className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900"
+                                        >
+                                            <strong>Horario no disponible para vos:</strong> ya tenés otro turno reservado el{" "}
+                                            <strong>
+                                                {conflictoHorarioSeleccionado.fecha
+                                                    .split("-")
+                                                    .reverse()
+                                                    .join("/")}
+                                            </strong>{" "}
+                                            a las <strong>{conflictoHorarioSeleccionado.hora} hs</strong> en{" "}
+                                            <strong>{conflictoHorarioSeleccionado.centroNombre}</strong> (Estudio #
+                                            {conflictoHorarioSeleccionado.estudioId}). Elegí otro horario o cancelá el turno anterior.
                                         </div>
                                     )}
                                 </div>
@@ -1043,7 +1146,8 @@ export default function SolicitarTurnoPage({ sesion }) {
                                             confirmando ||
                                             !puedeReservar ||
                                             !centroSeleccionadoId ||
-                                            !slotSeleccionadoIso
+                                            !slotSeleccionadoIso ||
+                                            Boolean(conflictoHorarioSeleccionado)
                                         }
                                         onClick={handleConfirmarTurno}
                                         className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#0B4F8A] to-[#0E7490] px-5 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:from-[#093E6D] hover:to-[#0B5E75] disabled:cursor-not-allowed disabled:opacity-50"

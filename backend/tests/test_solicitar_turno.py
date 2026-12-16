@@ -770,3 +770,56 @@ def test_consentimiento_pdf_regenera_si_falta_y_limpia_en_rollback(
         regenerado = almacenamiento_service.leer_bytes(ruta_pdf)
         assert regenerado is not None
         assert regenerado.startswith(b"%PDF-")
+
+
+def test_solicitar_turno_mismo_paciente_dos_estudios_mismo_horario_distinto_centro_409(
+    app, client, session, datos_escenario
+):
+    """Un mismo paciente no puede reservar dos estudios distintos el mismo dia y hora aunque sea en otro centro."""
+    centro_1 = datos_escenario["centro"]
+    centro_2 = CentroExtraccion(
+        nombre="Centro Extraccion Alternativo",
+        direccion="Av. 44 Nro 900, La Plata",
+        provincia="Buenos Aires",
+        latitud=-34.915,
+        longitud=-57.95,
+    )
+    session.add(centro_2)
+
+    estudio_1 = datos_escenario["estudio"]
+    estudio_2 = Estudio(
+        paciente_id=datos_escenario["paciente"].id,
+        medico_id=datos_escenario["medico"].id,
+        patologia_sospechada_id=datos_escenario["patologia"].id,
+        estado=EstadoEstudio.AUTORIZADO,
+        ausencias=0,
+    )
+    session.add(estudio_2)
+    session.commit()
+
+    headers_pac = auth_header_para(app, datos_escenario["usuario_paciente"])
+    inicio = proximo_dia_habil(15, 0)
+
+    res_1 = client.post(
+        f"/api/v1/estudios/{estudio_1.id}/turnos",
+        json={"centro_id": centro_1.id, "inicio": inicio.isoformat()},
+        headers=headers_pac,
+    )
+    assert res_1.status_code == 201
+
+    res_2 = client.post(
+        f"/api/v1/estudios/{estudio_2.id}/turnos",
+        json={"centro_id": centro_2.id, "inicio": inicio.isoformat()},
+        headers=headers_pac,
+    )
+    assert res_2.status_code == 409
+    assert "Ya tenés otro turno reservado" in res_2.get_json()["error"]
+    assert session.query(Turno).filter_by(estudio_id=estudio_2.id).count() == 0
+
+    # En otro horario del mismo dia si debe permitir reservar el segundo estudio
+    res_ok = client.post(
+        f"/api/v1/estudios/{estudio_2.id}/turnos",
+        json={"centro_id": centro_2.id, "inicio": proximo_dia_habil(15, 15).isoformat()},
+        headers=headers_pac,
+    )
+    assert res_ok.status_code == 201

@@ -97,7 +97,9 @@ export default function RetornoPagoPage({ sesion }) {
                         : "Ya podés sacar el turno de extracción."}
                 </p>
                 <div className="mt-4 flex flex-wrap gap-3">
-                    {(!esCuotaPosterior || verificacion.estadoEstudio === "Creado") && (
+                    {(!esCuotaPosterior ||
+                        verificacion.estadoEstudio === "Creado" ||
+                        verificacion.estadoEstudio === "Autorizado") && (
                         <Link to={rutaTurno} className={BOTON_PRIMARIO}>Sacar turno de extracción</Link>
                     )}
                     {esCuotaPosterior && (

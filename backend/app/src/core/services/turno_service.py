@@ -18,7 +18,7 @@ from src.core.models.enums import (
 )
 from src.core.models.estudios import Estudio
 from src.core.models.reglas import MAX_AUSENCIAS, MAX_MESES_ANTICIPACION_TURNO
-from src.core.models.turnos import CentroExtraccion
+from src.core.models.turnos import CentroExtraccion, Turno
 from src.core.repos.turno_repo import TurnoRepo
 from src.core.services import auditoria_service
 from src.core.services.formato_correo import asunto_correo, formatear_correo
@@ -46,6 +46,30 @@ class TurnoService:
     """Servicio que coordina la logica de negocio de turnos y centros de extraccion."""
 
     @staticmethod
+    def _normalizar_dt(valor: datetime | None = None) -> datetime:
+        """Retorna un datetime naive en hora local para comparaciones consistentes."""
+        dt = valor or datetime.now()
+        return dt.replace(tzinfo=None) if dt.tzinfo is not None else dt
+
+    @classmethod
+    def _turno_admite_cancelacion(
+        cls,
+        turno: Turno,
+        estudio: Estudio | None,
+        tiene_muestra: bool,
+        ahora: datetime,
+    ) -> bool:
+        """Indica si un turno activo aun no procesado y con horario futuro puede cancelarse."""
+        return bool(
+            turno.activo
+            and turno.asistio is None
+            and estudio is not None
+            and estudio.estado == EstadoEstudio.TURNO_SACADO
+            and not tiene_muestra
+            and cls._normalizar_dt(turno.inicio) > ahora
+        )
+
+    @staticmethod
     def _resolver_email_client(email_client: Any | None = None) -> Any | None:
         """Obtiene el cliente de email inyectado, configurado en app o por defecto."""
         if email_client is not None:
@@ -67,6 +91,11 @@ class TurnoService:
     def _esta_habilitado_para_turno(estudio: Estudio) -> bool:
         """Evalua si un estudio cumple las condiciones economicas/clinicas para sacar turno."""
         if estudio.estado == EstadoEstudio.AUTORIZADO:
+            if estudio.presupuesto and estudio.presupuesto.pagos:
+                return any(
+                    not p.anulado and p.estado in (EstadoPago.PAGADO, EstadoPago.PARCIAL)
+                    for p in estudio.presupuesto.pagos
+                )
             return True
         if estudio.estado == EstadoEstudio.CREADO and estudio.presupuesto:
             return any(
@@ -105,6 +134,7 @@ class TurnoService:
     def listar_estudios_paciente(cls, usuario_actual_id: int) -> list[dict[str, Any]]:
         """Lista los estudios del paciente titular con su habilitacion y turno activo."""
         estudios = TurnoRepo.listar_estudios_de_usuario(usuario_actual_id)
+        ahora = cls._normalizar_dt()
         resultado: list[dict[str, Any]] = []
         for e in estudios:
             turno_activo = next(
@@ -112,6 +142,15 @@ class TurnoService:
                 None,
             )
             habilitado = cls._esta_habilitado_para_turno(e) and turno_activo is None
+            puede_cancelar_activo = bool(
+                turno_activo is not None
+                and cls._turno_admite_cancelacion(
+                    turno_activo,
+                    e,
+                    any(m.turno_id == turno_activo.id for m in e.muestras),
+                    ahora,
+                )
+            )
             resultado.append(
                 {
                     "estudio_id": e.id,
@@ -129,6 +168,7 @@ class TurnoService:
                             "duracion_minutos": DURACION_SLOT_MINUTOS,
                             "ausencias_acumuladas": e.ausencias,
                             "max_ausencias": MAX_AUSENCIAS,
+                            "puede_cancelar": puede_cancelar_activo,
                             "consentimiento_pdf_url": f"/api/v1/turnos/{turno_activo.id}/consentimiento-pdf",
                             "centro": cls._serializar_centro_dict(turno_activo.centro),
                         }
@@ -143,6 +183,7 @@ class TurnoService:
     def listar_turnos_paciente(cls, usuario_actual_id: int) -> list[dict[str, Any]]:
         """Lista todos los turnos (activos e historicos) del paciente con sus detalles."""
         turnos = TurnoRepo.listar_turnos_de_usuario(usuario_actual_id)
+        ahora = cls._normalizar_dt()
         resultado: list[dict[str, Any]] = []
         for t in turnos:
             estudio = t.estudio
@@ -161,12 +202,11 @@ class TurnoService:
             else:
                 estado_turno = "Confirmado"
 
-            puede_cancelar = bool(
-                t.activo
-                and t.asistio is None
-                and estudio is not None
-                and estudio.estado == EstadoEstudio.TURNO_SACADO
-                and muestra_turno is None
+            puede_cancelar = cls._turno_admite_cancelacion(
+                t,
+                estudio,
+                muestra_turno is not None,
+                ahora,
             )
 
             resultado.append(
@@ -369,6 +409,27 @@ class TurnoService:
         turno_activo = TurnoRepo.buscar_turno_activo_por_estudio(estudio.id)
         if turno_activo:
             return None, "El estudio ya posee un turno activo reservado.", 409
+
+        # 6.1. Validar que el paciente no tenga otro turno activo a la misma hora (aunque sea en otro centro)
+        turno_superpuesto = TurnoRepo.buscar_turno_activo_de_paciente_en_horario(
+            estudio.paciente_id,
+            inicio,
+        )
+        if turno_superpuesto:
+            nombre_centro = (
+                turno_superpuesto.centro.nombre
+                if turno_superpuesto.centro
+                else f"Centro #{turno_superpuesto.centro_id}"
+            )
+            return (
+                None,
+                (
+                    f"Ya tenés otro turno reservado el {inicio.strftime('%d/%m/%Y')} "
+                    f"a las {inicio.strftime('%H:%M')} hs en {nombre_centro} "
+                    f"(Estudio #{turno_superpuesto.estudio_id}). Elegí otro horario."
+                ),
+                409,
+            )
 
         # 7. Reserva atomica, cambio de estado y generacion de avisos
         try:
@@ -639,6 +700,7 @@ class TurnoService:
         cls,
         turno_id: int,
         usuario_actual_id: int,
+        ahora: datetime | None = None,
     ) -> tuple[dict[str, Any] | None, str | None, int]:
         """Cancela un turno activo por solicitud exclusiva del paciente titular."""
         turno = TurnoRepo.obtener_turno_por_id(turno_id, bloquear=True)
@@ -662,6 +724,14 @@ class TurnoService:
             return (
                 None,
                 "El turno ya fue cancelado o ya fue procesado y no puede cancelarse.",
+                409,
+            )
+
+        fecha_actual = cls._normalizar_dt(ahora)
+        if cls._normalizar_dt(turno.inicio) <= fecha_actual:
+            return (
+                None,
+                "No se puede cancelar un turno cuyo horario ya pasó. Quedará sujeto al control de asistencia.",
                 409,
             )
 

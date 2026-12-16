@@ -1,6 +1,6 @@
 # WORKFLOW: Escenario 5 – Reautorizar un estudio rechazado
-**Versión**: 2.0
-**Fecha**: 2026-12-04
+**Versión**: 2.1
+**Fecha**: 2026-12-14
 **Autor**: Workflow Architect
 **Estado**: Approved
 **Implementa**: `.ai/3-Escenarios.md#Escenario-5`
@@ -12,7 +12,7 @@
 | Categoría LEL | Símbolos utilizados |
 |---|---|
 | **Sujetos** | `Paciente`, `Administrativo` |
-| **Objetos** | `Estudio`, `Obra social`, `API de obras sociales`, `Demanda`, `Presupuesto`, `Cupón`, `Registro de modificaciones`, `Aviso` |
+| **Objetos** | `Estudio`, `Obra social`, `API de obras sociales`, `Demanda`, `Presupuesto`, `Registro de modificaciones`, `Aviso` |
 | **Verbos** | `Sacar turno`, `Registrar modificación` *(habilitado si la reautorización resulta `Autorizado`)* |
 | **Estados** | `Rechazado`, `Pendiente de autorización`, `Autorizado` |
 
@@ -40,8 +40,8 @@
 | `Obra social` / `API de obras sociales` | Recibe la `Demanda` sobre la solicitud rechazada y la autoriza (con `porcentaje`) o la rechaza (con `motivo`). |
 | `router` (`demandas_router`, `autorizaciones_router`) | Capa HTTP Flask con `@requiere_sesion(roles=[...], codigo_rol_denegado=...)`: `POST /api/v1/estudios/{estudio_id}/demandas`, `GET /api/v1/estudios/{estudio_id}/demandas/{demanda_id}/pdf` y `POST /api/v1/estudios/{estudio_id}/autorizaciones` (compartido con el 04). |
 | `service` (`autorizacion_service`, `obra_social_service`, `almacenamiento_service`, `auditoria_service`) | `AutorizacionService.cargar_demanda` (Parte 1, nuevo) y `AutorizacionService.registrar_autorizacion` (Parte 2, el mismo del 04, que se bifurca si la `Autorizacion` pendiente tiene `demanda_id`). `obra_social_service` encapsula las llamadas a la API. |
-| `repo` (`economia_repo`) | Acceso SQLAlchemy a `estudios`, `demandas`, `autorizaciones`, `pagos`, `cupones`, `avisos` (`obtener_estudio_para_presupuesto`, `obtener_autorizacion_pendiente`, `crear_autorizacion`, `crear_pago`, `crear_aviso`). |
-| `clients` (`ObraSocialClient`, `EmailClient`, `CuponesClient`, `SupabaseStorageClient`) | `presentar_demanda`, `consultar_solicitud`, `simular_autorizacion(url, porcentaje)`, `simular_rechazo(url, motivo)`, envío de mail y almacenamiento remoto opcional. |
+| `repo` (`economia_repo`) | Acceso SQLAlchemy a `estudios`, `demandas`, `autorizaciones`, `pagos`, `avisos` (`obtener_estudio_para_presupuesto`, `obtener_autorizacion_pendiente`, `crear_autorizacion`, `crear_pago`, `crear_aviso`). |
+| `clients` (`ObraSocialClient`, `EmailClient`, `SupabaseStorageClient`) | `presentar_demanda`, `consultar_solicitud`, `simular_autorizacion(url, porcentaje)`, `simular_rechazo(url, motivo)`, envío de mail y almacenamiento remoto opcional. |
 | `PostgreSQL` | Conserva el historial completo de `autorizaciones` y `demandas` del `Estudio`. |
 
 ---
@@ -185,10 +185,10 @@
 **Actor**: `service` (`autorizacion_service`) -> `repo` (`economia_repo`) -> `PostgreSQL`
 **Action**:
 - **Rama 5A (`autorizada`)**:
-  1. Importes con `AutorizacionService._calcular_importes_obra_social(estudio, codigo_cupon, porcentaje_api)` (cobertura más el `Cupón` acumulable, igual que el STEP 2B del 04).
+  1. Importes con `AutorizacionService._calcular_importes_obra_social(estudio, porcentaje_api)` (solo cobertura, igual que el STEP 2B del 04).
   2. En la `Autorizacion` pendiente (la que tiene `demanda_id`): `resultado = AUTORIZADA`, `registrada_por_id = usuario_actual.id`, `fecha = now()`.
   3. `estudio.estado = EstadoEstudio.AUTORIZADO` y auditoría `cambios={"estado": {"anterior": "Pendiente de autorizacion", "nuevo": "Autorizado"}}`, `motivo="Reautorización por demanda #<did>: autorizada"`.
-  4. `EconomiaRepo.crear_pago(presupuesto_id, tipo=TipoPago.OBRA_SOCIAL, medio_pago=MedioPago.OBRA_SOCIAL, estado=EstadoPago.PAGADO, cantidad_cuotas=1, monto_usd, cupon_id, descuento_cupon_usd, cobertura_obra_social_usd, anulado=False)`. Si hay `Cupón`, se consume (`_consumir_cupon_obra_social`).
+  4. `EconomiaRepo.crear_pago(presupuesto_id, tipo=TipoPago.OBRA_SOCIAL, medio_pago=MedioPago.OBRA_SOCIAL, estado=EstadoPago.PAGADO si saldo_pendiente == 0 else EstadoPago.PENDIENTE, cantidad_cuotas=1, monto_usd, cupon_id=None, descuento_cupon_usd=0.00, cobertura_obra_social_usd, anulado=False)` (igual que el STEP 3 del 04: si cubre el 100% queda `PAGADO` y habilita `Sacar turno`; si queda saldo restante, queda `PENDIENTE` para que el `Paciente` elija cómo pagarlo en el Escenario 6). El `Cupón` no se aplica acá (Escenario 6).
 - **Rama 5B (`rechazada`)**:
   1. En la `Autorizacion` pendiente: `resultado = RECHAZADA`, `registrada_por_id`, `fecha`.
   2. `estudio.estado = EstadoEstudio.RECHAZADO` y auditoría con `motivo="Reautorización por demanda #<did>: rechazada. Motivo: <motivo_rechazo>"`.
@@ -196,8 +196,6 @@
 **Timeout**: `5s`
 **Output on SUCCESS**: -> `GO TO STEP 6`
 **Output on FAILURE**:
-  - `FAILURE(validation_error)`: `Cupón` inválido -> `422` (`code: "CUPON_NO_VIGENTE"`).
-  - `FAILURE(transient_external_error)`: la `API de cupones` falla al consumir el cupón tras 2 reintentos -> `GO TO ABORT_CLEANUP_PARTE_2` -> `502` (`code: "CUPONES_API_UNAVAILABLE"`).
   - `FAILURE(db_error)`: -> `GO TO ABORT_CLEANUP_PARTE_2` -> `500` (`code: "ERROR_BASE_DATOS"`).
 
 **Observable states during this step**:
@@ -210,7 +208,8 @@
 **Actor**: `service` (`autorizacion_service`) -> `repo` (`economia_repo`) + `clients` (`EmailClient`)
 **Action**: es el STEP 4 del 04:
 1. `Aviso` `CanalAviso.APP` para el `Paciente`:
-   - 5A: `"Su estudio #<id> fue reautorizado por la obra social. Ya puede solicitar su turno de extracción."`
+   - 5A con saldo `0.00`: `"Su estudio #<id> fue reautorizado por la obra social. Ya puede solicitar su turno de extracción."`
+   - 5A con saldo `> 0.00`: `"Su estudio #<id> fue reautorizado por la obra social (cobertura USD <cob>). Queda un saldo pendiente de pago de USD <saldo> para completar desde el portal."`
    - 5B: `"La obra social rechazó nuevamente su estudio #<id>. Motivo: <motivo>. Puede presentar otra demanda en PDF."`
 2. Mail no bloqueante. `Aviso` `CanalAviso.MAIL` con `enviado = True/False` según el resultado del envío.
 3. `EconomiaRepo.guardar_cambios()` -> `200 OK`.
@@ -237,7 +236,7 @@
 
 ### ABORT_CLEANUP_PARTE_2: Reversión de la resolución
 **Triggered by**: fallos en STEP 5.
-**Actions**: `EconomiaRepo.deshacer_cambios()`: se revierten `pagos`, `cupones`, `autorizaciones` y `estudios.estado`, que vuelve a `PENDIENTE_AUTORIZACION`. La resolución ya informada a la API en el STEP 4 no se revierte; un reintento la encuentra igual y sigue (STEP 4.2).
+**Actions**: `EconomiaRepo.deshacer_cambios()`: se revierten `pagos`, `autorizaciones` y `estudios.estado`, que vuelve a `PENDIENTE_AUTORIZACION`. La resolución ya informada a la API en el STEP 4 no se revierte; un reintento la encuentra igual y sigue (STEP 4.2).
 **What Administrativo sees**: un error con `retryable: true`; el estudio sigue en la bandeja.
 
 ---
@@ -310,7 +309,6 @@ Es el **mismo endpoint y contrato** que el Handoff 1 del Escenario 04. Diferenci
 {
   "resultado": "autorizada",
   "motivo_rechazo": null,
-  "codigo_cupon": null,
   "demanda_id": 9,
   "porcentaje_cobertura": "70.00"
 }
@@ -344,7 +342,7 @@ Es el **mismo endpoint y contrato** que el Handoff 1 del Escenario 04. Diferenci
 }
 ```
 (`pago: null` si `resultado == "rechazada"`.)
-**Failure response**: los del 04 (`403 FORBIDDEN_ROLE`, `404`, `409 ESTADO_ESTUDIO_INVALIDO`, `409 RESULTADO_DISTINTO_EN_OBRA_SOCIAL`, `422 DATOS_AUTORIZACION_INVALIDOS`, `422 CUPON_NO_VIGENTE`, `502 OBRAS_SOCIALES_API_UNAVAILABLE`, `502 CUPONES_API_UNAVAILABLE`).
+**Failure response**: los del 04 (`403 FORBIDDEN_ROLE`, `404`, `409 ESTADO_ESTUDIO_INVALIDO`, `409 RESULTADO_DISTINTO_EN_OBRA_SOCIAL`, `422 DATOS_AUTORIZACION_INVALIDOS`, `502 OBRAS_SOCIALES_API_UNAVAILABLE`).
 **Timeout**: `10s`
 **ON FAILURE**: `ABORT_CLEANUP_PARTE_2`.
 
@@ -381,7 +379,7 @@ Es el **mismo endpoint y contrato** que el Handoff 1 del Escenario 04. Diferenci
 | 2.ª fila en `autorizaciones` (`PENDIENTE`) | STEP 2.5 | `ABORT_CLEANUP_PARTE_1` | `EconomiaRepo.deshacer_cambios()` |
 | `estudios.estado = PENDIENTE_AUTORIZACION`, `registro_modificaciones` y `avisos` | STEP 2.5 | `ABORT_CLEANUP_PARTE_1` | `EconomiaRepo.deshacer_cambios()` |
 | Resolución informada a la API | STEP 4 | — | No reversible; un reintento la encuentra igual y sigue. |
-| `autorizaciones.resultado`, `pagos`, `cupones.usado` y `estudios.estado` | STEP 5 | `ABORT_CLEANUP_PARTE_2` | `EconomiaRepo.deshacer_cambios()` |
+| `autorizaciones.resultado`, `pagos` y `estudios.estado` | STEP 5 | `ABORT_CLEANUP_PARTE_2` | `EconomiaRepo.deshacer_cambios()` |
 
 ---
 
@@ -421,7 +419,7 @@ Es el **mismo endpoint y contrato** que el Handoff 1 del Escenario 04. Diferenci
 | **TC-15: `demanda_id` que no coincide** | `POST /autorizaciones` con un `demanda_id` distinto del de la autorización pendiente. | `422 DATOS_AUTORIZACION_INVALIDOS`. |
 | **TC-16: Descarga del PDF** | `GET /demandas/{id}/pdf` por un administrativo, por el titular, por otro paciente y con un `demanda_id` de otro estudio. | `200` (`application/pdf`, `attachment`), `200`, `403 FORBIDDEN_NOT_OWNER` y `404 DEMANDA_NO_ENCONTRADA`. |
 | **TC-18: Porcentaje fijado ante la demanda** | Solicitud en `demanda_en_curso`; `{"resultado": "autorizada", "porcentaje_cobertura": "70.00"}` (la obra social tiene 80 % por defecto). | Se llama a `simular_autorizacion(url, 70)`; `Pago.cobertura_obra_social_usd` se calcula con el % que confirma la API. |
-| **TC-17: Reautorización con cupón** | `{"resultado": "autorizada", "codigo_cupon": "CUPON20"}` vigente. | El `Pago` registra la cobertura y el `descuento_cupon_usd`; el cupón queda usado. |
+| **TC-17: Reautorización ignora el cupón** | `{"resultado": "autorizada", "codigo_cupon": "CUPON20"}` vigente. | `200 OK`; el `Pago` registra solo la cobertura (`descuento_cupon_usd == 0.00`); el cupón sigue sin usar y no se llama a la `API de cupones`. |
 
 ---
 
@@ -449,3 +447,4 @@ Es el **mismo endpoint y contrato** que el Handoff 1 del Escenario 04. Diferenci
 | 2026-11-17 | Transiciones de `Estudio` registradas en `registro_modificaciones` y compatibilidad con los campos de `Pago` de MercadoPago/cuotas. | Actualizada a v1.1. |
 | 2026-12-04 | Alineada con el 04 v1.3 y con la `API de obras sociales`: presentación de la demanda (STEP 2.5) y resolución en la API (STEP 4); PDF de 5 MB como máximo; rama de rechazo; contrato del Handoff 2 igual al del 04 (sin `solicitud_externa_id`, con `motivo_rechazo` y `demanda_id` opcional); `almacenamiento_service`; `pdf_path` fuera de la respuesta; endpoint de descarga (Handoff 3); códigos `FORBIDDEN_ROLE` / `FORBIDDEN_NOT_OWNER`; nombres de servicios reales. | Actualizada a v2.0. |
 | 2026-12-04 | Prueba real contra la API: estado `demanda_en_curso`, URLs de simulación iguales, `409 ESTADO_INVALIDO` al segundo envío. Se resuelven A2/OQ-2, la conciliación D1 se confirma con GET y se agrega `porcentaje_cobertura` opcional en el Handoff 2. | v2.0 (ajustes) |
+| 2026-12-14 | Alineada con el 04 v1.5: el `Cupón` ya no se carga ni se canjea al resolver la autorización; lo aplica el `Paciente` al pagar el saldo en el Escenario 6. | Se quitan `codigo_cupon`, `CUPON_NO_VIGENTE` y `CUPONES_API_UNAVAILABLE` de este flujo; TC-17 verifica que el cupón se ignora. Actualizada a v2.1 |

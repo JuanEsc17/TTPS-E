@@ -200,9 +200,7 @@ class EconomiaService:
         return obra_social.porcentaje_cobertura, (str(solicitud_id) if solicitud_id else None)
 
     @classmethod
-    def _notificar_paciente_por_mail(
-        cls, estudio: Estudio, presupuesto: Presupuesto, por_obra_social: bool
-    ) -> None:
+    def _notificar_paciente_por_mail(cls, estudio: Estudio, presupuesto: Presupuesto) -> None:
         """Envio obligatorio: si falla se aborta toda la emision (TC-08)."""
         cliente = cls._resolver_cliente("EMAIL_CLIENT", EmailClient)
         u_pac = estudio.paciente.usuario
@@ -210,9 +208,8 @@ class EconomiaService:
             return
 
         siguiente_paso = (
-            "Su obra social debe autorizar el estudio. Le avisaremos cuando responda."
-            if por_obra_social
-            else "Puede abonarlo desde el portal en un solo pago o en cuotas con MercadoPago."
+            "Puede abonarlo desde el portal en un solo pago o en cuotas con MercadoPago, "
+            "o elegir su obra social para que la autorice."
         )
         cuerpo = formatear_correo(
             titulo="Presupuesto disponible",
@@ -231,7 +228,9 @@ class EconomiaService:
                 mensaje=cuerpo,
                 destinatarios=[u_pac.email],
                 referencia=f"PRESUPUESTO-{presupuesto.id}",
-                idempotency_key=f"presupuesto-{presupuesto.id}",
+                # Sufijo aleatorio: los ids se repiten al resetear la BD y la API de mail rechaza
+                # (409) una clave ya usada con otro contenido.
+                idempotency_key=f"presupuesto-{presupuesto.id}-{uuid4().hex[:12]}",
             )
         except (ClienteError, OSError) as exc:
             logger.error("[economia_service] mail de presupuesto fallido estudio_id=%s: %s",
@@ -251,7 +250,6 @@ class EconomiaService:
         for estudio, cantidad_genes in EconomiaRepo.listar_estudios_pendientes_presupuesto(dni=dni):
             u_pac = estudio.paciente.usuario
             u_med = estudio.medico.usuario if estudio.medico else None
-            obra_social = estudio.obra_social
             genes_adicionales = max(0, cantidad_genes - GENES_INCLUIDOS)
             resultado.append(
                 {
@@ -272,22 +270,11 @@ class EconomiaService:
                     "monto_estimado_usd": (
                         _usd(calcular_precio(cantidad_genes)) if cantidad_genes > 0 else None
                     ),
-                    "obra_social": (
-                        {
-                            "id": obra_social.id,
-                            "nombre": obra_social.nombre,
-                            "porcentaje_cobertura": _usd(obra_social.porcentaje_cobertura),
-                        }
-                        if obra_social
-                        else None
-                    ),
                 }
             )
         return resultado
     @classmethod
-    def emitir_presupuesto(
-        cls, *, estudio_id: int, usuario_actual_id: int, obra_social_id: int | None = None
-    ) -> dict[str, Any]:
+    def emitir_presupuesto(cls, *, estudio_id: int, usuario_actual_id: int) -> dict[str, Any]:
         # ---------- STEP 1: validaciones ----------
         estudio = EconomiaRepo.obtener_estudio_para_presupuesto(estudio_id)
         if estudio is None:
@@ -310,15 +297,6 @@ class EconomiaService:
                 f"El estudio #{estudio.id} no tiene genes asociados.", codigo="ESTUDIO_SIN_GENES"
             )
 
-        if obra_social_id is not None:
-            obra_social = EconomiaRepo.obtener_obra_social(obra_social_id)
-            if obra_social is None:
-                raise ErrorNoEncontrado(
-                    f"La obra social #{obra_social_id} no existe.", codigo="OBRA_SOCIAL_NO_ENCONTRADA"
-                )
-        else:
-            obra_social = estudio.obra_social
-
         logger.info(
             "[economia_service] STEP 1 iniciado estudio_id=%s administrativo_id=%s cantidad_genes=%s",
             estudio.id, usuario_actual_id, cantidad_genes,
@@ -328,48 +306,21 @@ class EconomiaService:
         monto_total_usd = calcular_precio(cantidad_genes)
         genes_adicionales = max(0, cantidad_genes - GENES_INCLUIDOS)
         costo_adicional_usd = PRECIO_GEN_ADICIONAL_USD * genes_adicionales
+        logger.info(
+            "[economia_service] STEP 2 monto_total_usd=%s cantidad_genes=%s",
+            monto_total_usd, cantidad_genes,
+        )
 
         try:
-            if obra_social is not None and estudio.obra_social_id != obra_social.id:
-                estudio.obra_social_id = obra_social.id
-
-            porcentaje_cobertura: Decimal | None = None
-            solicitud_externa_id: str | None = None
-            if obra_social is not None:
-                porcentaje_cobertura, solicitud_externa_id = cls._consultar_obra_social(obra_social, estudio)
-
-            logger.info(
-                "[economia_service] STEP 2 monto_total_usd=%s cantidad_genes=%s obra_social_id=%s",
-                monto_total_usd, cantidad_genes, obra_social.id if obra_social else None,
-            )
-
             # ---------- STEP 3: persistencia ----------
+            # La obra social no se decide aca: el estudio queda en Creado y el Paciente
+            # la elige despues (Esc 04, subflujo A) o paga de forma particular (Esc 06).
             presupuesto = EconomiaRepo.crear_presupuesto(
                 estudio_id=estudio.id,
                 emitido_por_id=usuario_actual_id,
                 cantidad_genes=cantidad_genes,
                 monto_total_usd=monto_total_usd,
             )
-
-            if obra_social is not None:
-                estado_anterior = estudio.estado
-                estudio.estado = EstadoEstudio.PENDIENTE_AUTORIZACION
-                auditoria_service.registrar_modificacion(
-                    entidad_tipo=EntidadAuditable.ESTUDIO,
-                    entidad_id=estudio.id,
-                    accion=TipoAccionAuditoria.CAMBIO_ESTADO,
-                    usuario_id=usuario_actual_id,
-                    motivo="Emision de presupuesto con obra social",
-                    cambios={
-                        "estado": {
-                            "anterior": estado_anterior.value,
-                            "nuevo": EstadoEstudio.PENDIENTE_AUTORIZACION.value,
-                        }
-                    },
-                )
-                EconomiaRepo.crear_autorizacion(
-                    estudio_id=estudio.id, solicitud_externa_id=solicitud_externa_id
-                )
 
             EconomiaRepo.crear_aviso(
                 usuario_id=estudio.paciente.usuario_id,
@@ -379,7 +330,7 @@ class EconomiaService:
                 ),
             )
 
-            cls._notificar_paciente_por_mail(estudio, presupuesto, por_obra_social=obra_social is not None)
+            cls._notificar_paciente_por_mail(estudio, presupuesto)
 
             EconomiaRepo.guardar_cambios()
         except ErrorDominio:
@@ -410,9 +361,6 @@ class EconomiaService:
             "costo_adicional_usd": _usd(costo_adicional_usd),
             "monto_total_usd": _usd(monto_total_usd),
             "estado_estudio": estudio.estado.value,
-            "porcentaje_cobertura_obra_social": (
-                _usd(porcentaje_cobertura) if porcentaje_cobertura is not None else None
-            ),
         }
 
     # ================================================================== Escenario 06 / 38
@@ -574,6 +522,26 @@ class EconomiaService:
         return cupon
 
     @staticmethod
+    def _cobertura_y_descuento_previo(estudio: Estudio, pagos_vigentes: list[Pago]) -> tuple[Decimal, Decimal]:
+        """En estudios Autorizados, rescata la cobertura OS aprobada y eventual cupon ya consumido."""
+        if estudio.estado != EstadoEstudio.AUTORIZADO:
+            return Decimal("0.00"), Decimal("0.00")
+        ultimo = max(pagos_vigentes, key=lambda p: p.id, default=None)
+        if ultimo is not None:
+            cobertura = Decimal(ultimo.cobertura_obra_social_usd or 0)
+            cupon_consumido = ultimo.descuento_cupon_usd > 0 and (
+                ultimo.cupon_id is None or (ultimo.cupon is not None and ultimo.cupon.usado)
+            )
+            descuento_previo = Decimal(ultimo.descuento_cupon_usd) if cupon_consumido else Decimal("0.00")
+            return cobertura, descuento_previo
+        if estudio.obra_social is not None and estudio.presupuesto is not None:
+            cobertura = (
+                estudio.presupuesto.monto_total_usd * estudio.obra_social.porcentaje_cobertura / Decimal(100)
+            ).quantize(CENTAVO, rounding=ROUND_HALF_UP)
+            return cobertura, Decimal("0.00")
+        return Decimal("0.00"), Decimal("0.00")
+
+    @staticmethod
     def _liberar_pagos_previos(presupuesto_id: int) -> None:
         previos = EconomiaRepo.listar_pagos_vigentes(presupuesto_id)
         for pago in previos:
@@ -599,7 +567,7 @@ class EconomiaService:
                                         codigo="ESTUDIO_NO_ENCONTRADO")
             if estudio.paciente.usuario_id != usuario_actual_id:
                 raise ErrorSinPermiso("No es titular de este estudio.", codigo="FORBIDDEN_NOT_OWNER")
-            if estudio.estado != EstadoEstudio.CREADO:
+            if estudio.estado not in (EstadoEstudio.CREADO, EstadoEstudio.AUTORIZADO):
                 raise ErrorConflicto(
                     f"El estudio #{estudio.id} en estado '{estudio.estado.value}' no admite pagos.",
                     codigo="ESTADO_ESTUDIO_INVALIDO",
@@ -612,31 +580,46 @@ class EconomiaService:
             if cantidad_cuotas > maximo:
                 raise ErrorDatosInvalidos(f"La cantidad de cuotas debe estar entre 1 y {maximo}.",
                                           codigo="CANTIDAD_CUOTAS_INVALIDA")
+            previos = EconomiaRepo.listar_pagos_vigentes(presupuesto.id)
+            cobertura_os, descuento_previo = cls._cobertura_y_descuento_previo(estudio, previos)
             cls._liberar_pagos_previos(presupuesto.id)
             logger.info("[economia_service] STEP 1 pago_iniciado estudio_id=%s cuotas=%s",
                         estudio.id, cantidad_cuotas)
 
             # ---------- STEP 2: cupon y calculo ----------
-            cupon = cls._validar_cupon(codigo_cupon, estudio) if codigo_cupon else None
             total = presupuesto.monto_total_usd
-            descuento = Decimal("0.00")
-            if cupon is not None:
-                descuento = (total * cupon.descuento_porcentaje / Decimal(100)).quantize(
+            saldo_base = max(Decimal("0.00"), total - cobertura_os - descuento_previo)
+            cupon: Cupon | None = None
+            if codigo_cupon:
+                if descuento_previo > 0:
+                    raise _error_cupon()
+                cupon = cls._validar_cupon(codigo_cupon, estudio)
+                descuento_bruto = (total * cupon.descuento_porcentaje / Decimal(100)).quantize(
                     CENTAVO, rounding=ROUND_HALF_UP)
-            neto = max(Decimal("0.00"), total - descuento)
+                descuento = min(saldo_base, descuento_bruto)
+                neto = max(Decimal("0.00"), saldo_base - descuento)
+            else:
+                descuento = descuento_previo
+                neto = saldo_base
             logger.info("[economia_service] STEP 2 plan_calculado monto_neto=%s cuotas=%s cupon_id=%s",
                         neto, cantidad_cuotas, cupon.id if cupon else None)
 
             # ---------- STEP 3: persistencia + checkout de la cuota 1 ----------
+            tipo_pago = (
+                TipoPago.OBRA_SOCIAL
+                if (estudio.estado == EstadoEstudio.AUTORIZADO or cobertura_os > 0)
+                else TipoPago.PARTICULAR
+            )
             pago = EconomiaRepo.crear_pago(
                 presupuesto_id=presupuesto.id,
-                tipo=TipoPago.PARTICULAR,
+                tipo=tipo_pago,
                 medio_pago=MedioPago.MERCADOPAGO,
                 estado=EstadoPago.PENDIENTE,
                 cantidad_cuotas=cantidad_cuotas,
                 monto_usd=neto,
                 cupon_id=cupon.id if cupon else None,
                 descuento_cupon_usd=descuento,
+                cobertura_obra_social_usd=cobertura_os,
                 anulado=False,
                 mp_external_reference=f"estudio:{estudio.id}:pago:{uuid4().hex}",
             )
@@ -747,7 +730,7 @@ class EconomiaService:
                 mensaje=cuerpo,
                 destinatarios=[u_pac.email],
                 referencia=f"PAGO-{pago.id}",
-                idempotency_key=f"pago-confirmado-{pago.id}",
+                idempotency_key=f"pago-confirmado-{pago.id}-{uuid4().hex[:12]}",
             )
             return True
         except (ClienteError, OSError) as exc:
@@ -762,10 +745,12 @@ class EconomiaService:
             "pago_id": pago.id,
             "estudio_id": estudio.id,
             "presupuesto_id": presupuesto.id,
+            "tipo": pago.tipo.value,
             "medio_pago": pago.medio_pago.value,
             "estado": pago.estado.value,
             "cantidad_cuotas": pago.cantidad_cuotas,
             "monto_presupuesto_usd": _usd(presupuesto.monto_total_usd),
+            "cobertura_obra_social_usd": _usd(pago.cobertura_obra_social_usd),
             "descuento_cupon_usd": _usd(pago.descuento_cupon_usd),
             "monto_neto_usd": _usd(pago.monto_usd),
             "mp_preference_id": pago.mp_preference_id,
@@ -785,6 +770,18 @@ class EconomiaService:
         presupuesto = estudio.presupuesto
         pago = EconomiaRepo.obtener_pago_vigente(presupuesto.id) if presupuesto else None
         confirmado = pago is not None and pago.estado in (EstadoPago.PAGADO, EstadoPago.PARCIAL)
+        if presupuesto and estudio.estado == EstadoEstudio.AUTORIZADO:
+            cobertura_os, descuento_previo = cls._cobertura_y_descuento_previo(
+                estudio, [pago] if pago else []
+            )
+            monto_a_pagar = max(Decimal("0.00"), presupuesto.monto_total_usd - cobertura_os - descuento_previo)
+        elif presupuesto:
+            cobertura_os = Decimal(pago.cobertura_obra_social_usd or 0) if pago else Decimal("0.00")
+            descuento_previo = Decimal("0.00")
+            monto_a_pagar = presupuesto.monto_total_usd
+        else:
+            cobertura_os = descuento_previo = monto_a_pagar = Decimal("0.00")
+        obra_social = estudio.obra_social
         return {
             "estudio_id": estudio.id,
             "estado_estudio": estudio.estado.value,
@@ -792,12 +789,27 @@ class EconomiaService:
                 {"presupuesto_id": presupuesto.id, "monto_total_usd": _usd(presupuesto.monto_total_usd)}
                 if presupuesto else None
             ),
+            "obra_social": (
+                {
+                    "id": obra_social.id,
+                    "nombre": obra_social.nombre,
+                    "porcentaje_cobertura": _usd(obra_social.porcentaje_cobertura),
+                }
+                if obra_social else None
+            ),
+            "cobertura_obra_social_usd": _usd(cobertura_os),
+            "descuento_cupon_previo_usd": _usd(descuento_previo),
+            "monto_a_pagar_usd": _usd(monto_a_pagar),
+            "cupon_ya_aplicado": descuento_previo > 0,
             "cuotas_maximas": cls._cuotas_maximas(),
             "pago_vigente": (
                 {
                     "pago_id": pago.id,
+                    "tipo": pago.tipo.value,
+                    "medio_pago": pago.medio_pago.value,
                     "estado": pago.estado.value,
                     "cantidad_cuotas": pago.cantidad_cuotas,
+                    "cobertura_obra_social_usd": _usd(pago.cobertura_obra_social_usd),
                     "descuento_cupon_usd": _usd(pago.descuento_cupon_usd),
                     "monto_neto_usd": _usd(pago.monto_usd),
                     "cuotas": [_serializar_cuota(c) for c in pago.cuotas],
