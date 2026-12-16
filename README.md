@@ -324,7 +324,7 @@ The repository includes a [`render.yaml`](render.yaml) Blueprint that provisions
 
 **Group 1 — TTPS-E**
 
-- **Daniela Calizaya** — [@danicavii](https://github.com/danicavii)
+- **Daniela Calizaya Villamonte** — [@danicavii](https://github.com/danicavii)
 - **Juan Escudero** — [@JuanEsc17](https://github.com/JuanEsc17)
 - **Malena Carrasco Dattoli** — [@maledattoli](https://github.com/maledattoli)
 - **Marianela Alfonso** — [@Marian292](https://github.com/Marian292)
