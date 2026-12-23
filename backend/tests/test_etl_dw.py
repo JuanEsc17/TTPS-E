@@ -14,9 +14,9 @@ if _SCRIPTS_DIR not in sys.path:
 
 import etl_dw
 
-# Contrato exacto extraido de DW_Exoma.SemanticModel/definition/tables/*.tmdl
+# Contrato exacto del esquema estrella (12 dimensiones + 6 hechos = 18 tablas,
+# sin dim_paciente ni dim_bioinformatico)
 CONTRATO_TMDL: dict[str, set[str]] = {
-    "dim_bioinformatico": {"id_bioinformatico", "id_usuario_origen", "nombre_completo"},
     "dim_centro_extraccion": {"id_centro", "id_centro_origen", "nombre", "direccion", "provincia"},
     "dim_cupon": {"id_cupon", "codigo", "descuento_porcentaje", "vigente_hasta"},
     "dim_estado_estudio": {"id_estado_estudio", "estado", "grupo_estado"},
@@ -26,7 +26,6 @@ CONTRATO_TMDL: dict[str, set[str]] = {
     "dim_medico": {"id_medico", "id_medico_origen", "nombre_completo", "matricula"},
     "dim_motivo_descarte": {"id_motivo_descarte", "motivo"},
     "dim_obra_social": {"id_obra_social", "id_obra_social_origen", "nombre", "porcentaje_cobertura"},
-    "dim_paciente": {"id_paciente", "id_paciente_origen"},
     "dim_patologia": {"id_patologia", "id_patologia_origen", "nombre"},
     "dim_resultado": {"id_resultado", "diagnostico"},
     "dim_tipo_analisis": {"id_tipo_analisis", "tipo"},
@@ -36,7 +35,6 @@ CONTRATO_TMDL: dict[str, set[str]] = {
         "id_medico",
         "id_patologia",
         "id_estado_estudio",
-        "id_paciente",
         "id_obra_social",
         "edad_paciente",
         "rango_edad",
@@ -48,7 +46,6 @@ CONTRATO_TMDL: dict[str, set[str]] = {
         "id_estudio_origen",
         "id_fecha_turno",
         "id_centro",
-        "id_paciente",
         "id_estado_turno",
     },
     "fact_muestra": {
@@ -68,7 +65,6 @@ CONTRATO_TMDL: dict[str, set[str]] = {
         "id_estudio_origen",
         "id_fecha_analisis",
         "id_tipo_analisis",
-        "id_bioinformatico",
         "id_medico",
         "id_resultado",
         "id_patologia",
@@ -118,10 +114,13 @@ def _extraer_tablas_y_columnas_ddl(sql_ddl: str) -> dict[str, set[str]]:
     return tablas
 
 
-def test_ddl_coincide_exactamente_con_las_20_tablas_y_columnas_tmdl() -> None:
+def test_ddl_coincide_exactamente_con_las_18_tablas_y_columnas_sin_paciente_ni_bioinformatico() -> None:
     sql_ddl = etl_dw.ARCHIVO_DDL.read_text(encoding="utf-8")
     tablas_ddl = _extraer_tablas_y_columnas_ddl(sql_ddl)
 
+    assert "dim_paciente" not in tablas_ddl
+    assert "dim_bioinformatico" not in tablas_ddl
+    assert len(CONTRATO_TMDL) == 18
     assert set(tablas_ddl.keys()) == set(CONTRATO_TMDL.keys())
     assert set(etl_dw.TABLAS_DW) == set(CONTRATO_TMDL.keys())
     for tabla, columnas_esperadas in CONTRATO_TMDL.items():
@@ -132,8 +131,10 @@ def test_ddl_coincide_exactamente_con_las_20_tablas_y_columnas_tmdl() -> None:
         )
 
 
-def test_etl_py_cubre_las_20_tablas_y_literales_dax() -> None:
+def test_etl_py_cubre_las_18_tablas_y_excluye_paciente_y_bioinformatico() -> None:
     codigo = Path(etl_dw.__file__).read_text(encoding="utf-8")
+    assert '"dim_paciente"' not in codigo
+    assert '"dim_bioinformatico"' not in codigo
     for tabla in CONTRATO_TMDL:
         assert f'"{tabla}"' in codigo, f"Falta carga de dw.{tabla} en etl_dw.py"
 

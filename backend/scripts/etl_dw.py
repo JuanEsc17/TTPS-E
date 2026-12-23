@@ -28,16 +28,16 @@ from src.core.database import normalizar_database_url
 
 # ============================================================================
 # CHUNK 1: Configuración y catálogos conformados de negocio
-# Define la ruta del DDL, las 20 tablas del DW y los textos exactos que esperan
-# las medidas DAX y filtros visuales de Power BI.
+# Define la ruta del DDL, las 18 tablas del DW (12 dimensiones + 6 hechos, sin
+# dimensiones de paciente ni bioinformático) y los textos exactos de Power BI.
 # ============================================================================
 
-ARCHIVO_DDL = Path(__file__).resolve().parents[2] / "dashboard" / "dw" / "01_ddl_dw.sql"
+ARCHIVO_DDL = Path(__file__).resolve().parents[2] / "dashboard" / "01_ddl_dw.sql"
 
 TABLAS_DW = (
-    "dim_fecha", "dim_bioinformatico", "dim_centro_extraccion", "dim_cupon",
+    "dim_fecha", "dim_centro_extraccion", "dim_cupon",
     "dim_estado_estudio", "dim_estado_muestra", "dim_estado_turno", "dim_medico",
-    "dim_motivo_descarte", "dim_obra_social", "dim_paciente", "dim_patologia",
+    "dim_motivo_descarte", "dim_obra_social", "dim_patologia",
     "dim_resultado", "dim_tipo_analisis", "fact_estudio", "fact_turno",
     "fact_muestra", "fact_analisis", "fact_cupon", "fact_gestion_economica",
 )
@@ -232,12 +232,9 @@ def cargar_dim_fecha(conn_orig: Connection, conn_dest: Connection) -> None:
     _upsert(conn_dest, "dim_fecha", "id_fecha", generar_filas_dim_fecha(rango["f_min"], rango["f_max"]))
 
 
-# --- CHUNK 4.3: Dimensiones OLTP (dim_paciente anonimizada sin PII) ---
+# --- CHUNK 4.3: Dimensiones OLTP (sin dim_paciente ni dim_bioinformatico) ---
 def cargar_dims_oltp(conn_orig: Connection, conn_dest: Connection) -> None:
     consultas_dim = (
-        ("dim_bioinformatico", "id_bioinformatico",
-         ("SELECT u.id AS id_bioinformatico, u.id AS id_usuario_origen, TRIM(u.nombre || ' ' || u.apellido) AS nombre_completo "
-          "FROM public.usuarios u WHERE u.rol::TEXT = 'BIOINFORMATICO' OR EXISTS (SELECT 1 FROM public.analisis a WHERE a.bioinformatico_id = u.id)")),
         ("dim_centro_extraccion", "id_centro",
          "SELECT id AS id_centro, id AS id_centro_origen, nombre, direccion, provincia FROM public.centros_extraccion"),
         ("dim_cupon", "id_cupon",
@@ -247,7 +244,6 @@ def cargar_dims_oltp(conn_orig: Connection, conn_dest: Connection) -> None:
           "FROM public.medicos m JOIN public.usuarios u ON u.id = m.usuario_id")),
         ("dim_obra_social", "id_obra_social",
          "SELECT id AS id_obra_social, id AS id_obra_social_origen, nombre, porcentaje_cobertura FROM public.obras_sociales"),
-        ("dim_paciente", "id_paciente", "SELECT id AS id_paciente, id AS id_paciente_origen FROM public.pacientes"),
         ("dim_patologia", "id_patologia", "SELECT id AS id_patologia, id AS id_patologia_origen, nombre FROM public.patologias"),
     )
     for tabla, pk, sql in consultas_dim:
@@ -263,14 +259,14 @@ def cargar_dims_oltp(conn_orig: Connection, conn_dest: Connection) -> None:
 def cargar_fact_estudio(conn_orig: Connection, conn_dest: Connection) -> None:
     estudios = conn_orig.execute(text("""
         SELECT e.id, e.created_at, e.medico_id, e.patologia_sospechada_id, e.estado::TEXT AS estado,
-               e.paciente_id, e.obra_social_id, e.es_pompe_urgente, e.quiere_hallazgos_secundarios, p.fecha_nacimiento
+               e.obra_social_id, e.es_pompe_urgente, e.quiere_hallazgos_secundarios, p.fecha_nacimiento
         FROM public.estudios e JOIN public.pacientes p ON p.id = e.paciente_id
     """)).mappings().all()
     _sincronizar_hecho(conn_dest, "fact_estudio", "id_estudio_origen", [
         {
             "id_estudio_origen": r["id"], "id_fecha_creacion": fecha_a_id(r["created_at"]),
             "id_medico": r["medico_id"], "id_patologia": r["patologia_sospechada_id"],
-            "id_estado_estudio": clasificar_estado_estudio(r["estado"]), "id_paciente": r["paciente_id"],
+            "id_estado_estudio": clasificar_estado_estudio(r["estado"]),
             "id_obra_social": r["obra_social_id"] if r["obra_social_id"] is not None else 0,
             "edad_paciente": calcular_edad_y_rango(r["fecha_nacimiento"], r["created_at"].date())[0],
             "rango_edad": calcular_edad_y_rango(r["fecha_nacimiento"], r["created_at"].date())[1],
@@ -282,12 +278,12 @@ def cargar_fact_estudio(conn_orig: Connection, conn_dest: Connection) -> None:
 # --- CHUNK 5.2: fact_turno (prioriza asistio sobre activo) ---
 def cargar_fact_turno(conn_orig: Connection, conn_dest: Connection) -> None:
     turnos = conn_orig.execute(text(
-        "SELECT id, estudio_id, inicio, centro_id, paciente_id, activo, asistio FROM public.turnos"
+        "SELECT id, estudio_id, inicio, centro_id, activo, asistio FROM public.turnos"
     )).mappings().all()
     _sincronizar_hecho(conn_dest, "fact_turno", "id_turno_origen", [
         {
             "id_turno_origen": r["id"], "id_estudio_origen": r["estudio_id"], "id_fecha_turno": fecha_a_id(r["inicio"]),
-            "id_centro": r["centro_id"], "id_paciente": r["paciente_id"],
+            "id_centro": r["centro_id"],
             "id_estado_turno": clasificar_estado_turno(r["activo"], r["asistio"]),
         } for r in turnos
     ])
@@ -315,7 +311,7 @@ def cargar_fact_muestra(conn_orig: Connection, conn_dest: Connection) -> None:
 # --- CHUNK 5.4: fact_analisis (solicitado_por_id o médico del estudio) ---
 def cargar_fact_analisis(conn_orig: Connection, conn_dest: Connection) -> None:
     analisis = conn_orig.execute(text("""
-        SELECT a.id, a.estudio_id, a.created_at, a.tipo::TEXT AS tipo, a.bioinformatico_id, a.solicitado_por_id,
+        SELECT a.id, a.estudio_id, a.created_at, a.tipo::TEXT AS tipo, a.solicitado_por_id,
                e.medico_id AS est_medico_id, e.patologia_sospechada_id, r.diagnostico::TEXT AS diag, r.generado_en
         FROM public.analisis a JOIN public.estudios e ON e.id = a.estudio_id LEFT JOIN public.resultados r ON r.analisis_id = a.id
     """)).mappings().all()
@@ -323,7 +319,7 @@ def cargar_fact_analisis(conn_orig: Connection, conn_dest: Connection) -> None:
         {
             "id_analisis_origen": r["id"], "id_estudio_origen": r["estudio_id"],
             "id_fecha_analisis": fecha_a_id(r["generado_en"] or r["created_at"]),
-            "id_tipo_analisis": clasificar_tipo_analisis(r["tipo"]), "id_bioinformatico": r["bioinformatico_id"],
+            "id_tipo_analisis": clasificar_tipo_analisis(r["tipo"]),
             "id_medico": r["solicitado_por_id"] or r["est_medico_id"],
             "id_resultado": clasificar_resultado(r["diag"]), "id_patologia": r["patologia_sospechada_id"],
         } for r in analisis
@@ -425,9 +421,13 @@ def ejecutar_etl(
 
 def main() -> None:
     load_dotenv(Path(__file__).resolve().parents[1] / ".env")
+    load_dotenv(Path(__file__).resolve().parents[2] / ".env")
     p = argparse.ArgumentParser(description="ETL cross-DB idempotente: OLTP -> Data Warehouse `dw`.")
     p.add_argument("--origen-url", default=os.environ.get("DATABASE_URL", ""))
-    p.add_argument("--destino-url", default=os.environ.get("DW_DATABASE_URL", ""))
+    p.add_argument(
+        "--destino-url",
+        default=os.environ.get("DW_DATABASE_URL") or os.environ.get("DATABASE_URL", ""),
+    )
     p.add_argument("--solo-ddl", action="store_true")
     p.add_argument("--dry-run", action="store_true")
     args = p.parse_args()
