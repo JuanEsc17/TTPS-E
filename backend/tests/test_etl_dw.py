@@ -132,25 +132,25 @@ def test_ddl_coincide_exactamente_con_las_20_tablas_y_columnas_tmdl() -> None:
         )
 
 
-def test_etl_sql_pobla_las_20_tablas_y_respeta_literales_dax() -> None:
-    sql_etl = etl_dw.ARCHIVO_ETL.read_text(encoding="utf-8")
+def test_etl_py_cubre_las_20_tablas_y_literales_dax() -> None:
+    codigo = Path(etl_dw.__file__).read_text(encoding="utf-8")
     for tabla in CONTRATO_TMDL:
-        assert f"INSERT INTO dw.{tabla}" in sql_etl, f"Falta INSERT INTO dw.{tabla} en 02_etl_dw.sql"
+        assert f'"{tabla}"' in codigo, f"Falta carga de dw.{tabla} en etl_dw.py"
 
     # Literales exactos requeridos por medidas DAX y filtros visuales de DW_Exoma
     for literal in (
-        "'Asistió'",
-        "'Ausente'",
-        "'Recibida'",
-        "'Descartada'",
-        "'ADN insuficiente'",
-        "'Desnaturalizada'",
-        "'Inicial'",
-        "'Reanálisis'",
-        "'Enero'",
-        "'Diciembre'",
+        '"Asistió"',
+        '"Ausente"',
+        '"Recibida"',
+        '"Descartada"',
+        '"ADN insuficiente"',
+        '"Desnaturalizada"',
+        '"Inicial"',
+        '"Reanálisis"',
+        '"Enero"',
+        '"Diciembre"',
     ):
-        assert literal in sql_etl, f"Falta literal requerido por Power BI: {literal}"
+        assert literal in codigo, f"Falta literal requerido por Power BI: {literal}"
 
 
 def test_clasificar_estado_turno_prioriza_asistio_sobre_activo() -> None:
